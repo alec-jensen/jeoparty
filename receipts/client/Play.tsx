@@ -1,6 +1,7 @@
 import { BASE } from './base.ts';
 // The in-game phone screen. It shows everything needed to play, so a TV is optional.
 import { useEffect, useState } from 'preact/hooks';
+import { haptic } from '../../src/scripts/haptics.ts';
 import { BEST_STORY_BONUS, REACTIONS, type View } from '../shared/types.ts';
 import { useCountdown, type Room } from './lib.ts';
 import { sfx, useCues, useTicks } from './sound.ts';
@@ -23,7 +24,7 @@ function Lineup({ view, suspects, picked, onPick }: { view: View; suspects: stri
             class={`suspect tilt${picked === id ? ' picked' : ''}`}
             style={{ '--i': i }}
             disabled={self || !!picked}
-            onClick={() => { sfx.lock(); navigator.vibrate?.(25); onPick(id); }}
+            onClick={() => { sfx.lock(); onPick(id); }}
           >
             <Avatar player={p} size={52} />
             <span>{self ? 'You' : p.name}</span>
@@ -145,7 +146,7 @@ function Wager({ view, room }: { view: View; room: Room }) {
       ) : (
         <form class="panel stack center" onSubmit={(e) => { e.preventDefault(); sfx.coins(); room.send({ type: 'wager', amount }); }}>
           <div class="wager-amount">{pts(amount)}</div>
-          <input type="range" min={0} max={wager.max} step={10} value={amount} onInput={(e) => { setAmount(Number(e.currentTarget.value)); sfx.tick(); }} aria-label="Wager" />
+          <input type="range" min={0} max={wager.max} step={10} value={amount} onInput={(e) => { setAmount(Number(e.currentTarget.value)); sfx.tick(); haptic('tick'); }} aria-label="Wager" />
           <div class="row">
             <button type="button" onClick={() => setAmount(0)}>Chicken (0)</button>
             <button type="button" onClick={() => { sfx.coins(); setAmount(wager.max); }}>💰 Everything</button>
@@ -222,15 +223,17 @@ export function Play({ view, room }: { view: View; room: Room }) {
   useImpact(result, revealed, false);
   useScene(sceneFor(view));
   const left = useCountdown(view.deadline, room.skew);
-  useTicks(left, view.phase === 'clue' && !view.clue?.myPick);
+  useTicks(left, view.phase === 'clue' && !view.clue?.myPick, true);
 
   // Personal verdict: a buzz and a jingle for right or wrong.
   const row = result?.rows.find((r) => r.playerId === me.id);
   useEffect(() => {
-    if (!revealed || !row?.pick) return;
-    if (row.correct) sfx.correct();
+    if (!revealed) return;
+    // Being unmasked beats your own guess.
+    if (result?.authorId === me.id) haptic('exposed');
+    else if (!row?.pick) return;
+    else if (row.correct) sfx.correct();
     else sfx.wrong();
-    navigator.vibrate?.(row.correct ? [30, 40, 30] : 180);
   }, [revealed]);
 
   // Don't let the header give the answer away during the drumroll.

@@ -8,12 +8,18 @@ Anything you don't add keeps the built-in sound. Music and most effects play on 
 
 | File | When it plays | Built-in |
 | --- | --- | --- |
-| `lobby` | Lobby, the board, voting, final standings | Random track from `bg_music` |
-| `think` | A clue on the board, and the matching round | Synth loop, 96 bpm |
+| `round` | Normal rounds: the board, clues and answers | `bg_music` on the board, synth loop on clues |
+| `lobby` | Lobby, voting, final standings (and the board if there is no `round`) | Random track from `bg_music` |
+| `think` | The matching round (and clues if there is no `round`) | Synth loop, 96 bpm |
 | `speed` | Speed round clues | Fast synth loop, 156 bpm |
 | `final` | Final wagers and the final clue | Slow tense synth loop with heartbeat |
 
-Aim for loops of 30 seconds or more with a clean start and end.
+Aim for 30 seconds or more with a clean start and end.
+
+**Several tracks:** number them (`round-1.mp3` … `round-5.mp3`) and they play one after another. This works
+for every music name, and numbered effects are picked at random.
+
+Files ending `-full` are uncut originals and are never played.
 
 ## Big-screen effects
 
@@ -30,7 +36,8 @@ Aim for loops of 30 seconds or more with a clean start and end.
 | `reveal` | The answer is revealed | 1.5 s |
 | `applause` | Someone got it right; voting; the end | 2.5 s |
 | `wrong` | Nobody got it right | 0.8 s |
-| `tick` | Each of the last 5 seconds of a clue | 0.05 s |
+| `tick` | Each of the last 5 seconds of a clue | 0.4 s |
+| `alarm` | A clue runs out of time | 1.5 s |
 | `fanfare` | Final standings | 3 s |
 
 ## Phone effects

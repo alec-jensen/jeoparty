@@ -29,9 +29,12 @@ function sceneFor(view: View, rect: Rect | null): Scene3D {
 function trackFor(view: View): Track {
   if (view.paused) return null;
   switch (view.phase) {
-    case 'lobby': case 'board': case 'over': case 'vote': return 'house';
-    case 'clue': return view.act?.kind === 'speed' ? 'rush' : view.act?.kind === 'final' ? 'verdict' : 'think';
+    case 'lobby': case 'over': case 'vote': return 'house';
+    case 'board': return 'pick';
+    case 'clue': return view.act?.kind === 'speed' ? 'rush' : view.act?.kind === 'final' ? 'verdict' : 'clue';
     case 'match': return 'think';
+    // A normal round's music carries on under its answers.
+    case 'reveal': return view.act?.kind === 'board' ? 'pick' : null;
     case 'wager': return 'verdict';
     default: return null;
   }

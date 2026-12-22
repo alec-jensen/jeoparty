@@ -940,6 +940,7 @@ const initialPlayerId = payload?.playerId ?? '';
       btn.addEventListener('click', () => {
         if (!canBuzz || !ws) return;
         canBuzz = false;
+        window.haptic?.('buzz');
         // Server-side latency compensation: we just say "I buzzed", with no
         // client timestamp. The server estimates press time from receive_time
         // minus the per-socket one-way latency estimate.
@@ -1126,6 +1127,7 @@ const initialPlayerId = payload?.playerId ?? '';
         boardReadyTimer = null;
         isMyTurn = !!(playerId && gameState.currentPicker === playerId);
         if (gameState.status === 'active') {
+          if (isMyTurn) window.haptic?.('yourturn');
           if (isMyTurn) renderBoardPicker(); else renderWaitingForPicker();
         }
       }, ms);
@@ -1403,6 +1405,7 @@ const initialPlayerId = payload?.playerId ?? '';
         if (msg.type === 'QUESTION_OPEN') {
           canBuzz = false;
           showClue(msg.category || msg.categoryTitle, msg.value);
+          window.haptic?.(msg.isDailyDouble && gameState.currentPicker === playerId ? 'yourturn' : 'clue');
           if (msg.isDailyDouble) {
             if (gameState.currentPicker === playerId) {
               const myScore = myScoreEntry()?.score ?? 0;
@@ -1433,6 +1436,7 @@ const initialPlayerId = payload?.playerId ?? '';
 
         if (msg.type === 'BUZZER_OPEN') {
           if (!lockedFromCurrentClue) {
+            window.haptic?.('go');
             canBuzz = true;
             renderBuzzer();
           }
@@ -1445,6 +1449,7 @@ const initialPlayerId = payload?.playerId ?? '';
 
         if (msg.type === 'BUZZ_WINNER') {
           canBuzz = false;
+          window.haptic?.(msg.playerId === playerId ? 'won' : 'lost');
           if (msg.playerId === playerId) {
             renderBuzzed();
           } else {
@@ -1456,6 +1461,7 @@ const initialPlayerId = payload?.playerId ?? '';
           if (msg.playerId === playerId) {
             const prev = myScoreEntry()?.score ?? 0;
             const delta = msg.newScore - prev;
+            window.haptic?.(msg.correct ? 'correct' : 'wrong');
             if (msg.correct) {
               lockedFromCurrentClue = false;
               renderCorrect(delta);
@@ -1526,12 +1532,14 @@ const initialPlayerId = payload?.playerId ?? '';
             return;
           }
           // Show rules indefinitely — host controls when the wager phase opens.
+          window.haptic?.('alert');
           renderFinalRules(msg.category, myScore);
         }
 
         if (msg.type === 'FINAL_JEOPARDY_WAGER_PHASE') {
           const myScore = myScoreEntry()?.score ?? 0;
           if (myScore <= 0) return; // ineligible spectators stay on the spectating screen
+          window.haptic?.('alert');
           renderWagerInput({
             mode: 'final',
             eyebrow: 'FINAL JEOPARTY',
@@ -1543,6 +1551,7 @@ const initialPlayerId = payload?.playerId ?? '';
         if (msg.type === 'FINAL_JEOPARDY_START') {
           const myScore = myScoreEntry()?.score ?? 0;
           if (myScore <= 0) return; // ineligible spectators don't see the answer prompt
+          window.haptic?.('go');
           showClue(msg.category || 'FINAL JEOPARDY', 0);
           renderAnswerInput();
           let left = 30;
@@ -1556,6 +1565,7 @@ const initialPlayerId = payload?.playerId ?? '';
               if (!countdown.isConnected) { clearInterval(finalTimer); return; }
               countdown.textContent = left + 's';
               countdown.classList.toggle('urgent', left <= 5);
+              if (left <= 5 && left > 0) window.haptic?.(left <= 3 ? 'urgent' : 'tick');
               if (left <= 0) {
                 clearInterval(finalTimer);
                 countdown.classList.add('hidden');
@@ -1583,10 +1593,12 @@ const initialPlayerId = payload?.playerId ?? '';
           gameState.teams = msg.teams || gameState.teams;
           updateHeader();
           const winner = [...gameState.scores].sort((a, b) => b.score - a.score)[0];
+          window.haptic?.(winner?.playerId === playerId ? 'win' : 'alert');
           renderGameOver(winner);
         }
 
         if (msg.type === 'PLAYER_KICKED' && msg.playerId === playerId) {
+          window.haptic?.('wrong');
           renderKicked();
           if (ws) ws.close();
         }
@@ -1798,6 +1810,15 @@ const initialPlayerId = payload?.playerId ?? '';
     }
   </script>
 
+  <script>
+    import { haptic } from '@/scripts/haptics';
+    addEventListener('pointerup', (e) => {
+      const button = (e.target as Element).closest('button:not(:disabled)');
+      if (button && button.id !== 'buzzBtn') haptic('tap');
+    });
+    // The game's own script is inline, so it reaches haptics through the window.
+    window.haptic = haptic;
+  </script>
   <script>
     import { createLogoIdle } from '@/scripts/intro-3d';
     const container = document.getElementById('playJoinLogo');

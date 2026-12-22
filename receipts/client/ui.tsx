@@ -28,6 +28,11 @@ export function Wordmark({ big }: { big?: boolean }) {
   );
 }
 
+/** Shown to players before the show starts. iPhones also go quiet with the silent switch on. */
+export function SoundNote() {
+  return <p class="banner">🔊 Turn your sound on for the full experience <small>(silent mode off, volume up)</small></p>;
+}
+
 export function Toggles() {
   const [, force] = useState(0);
   const redraw = () => force((n) => n + 1);

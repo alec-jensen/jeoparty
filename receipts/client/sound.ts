@@ -1,5 +1,6 @@
 // Effects and most of the music are synthesized here. A file in public/sounds/receipts named after a
 // sound (see the README there) is played instead of the built-in one.
+import { haptic, type Haptic } from '../../src/scripts/haptics.ts';
 import { BASE } from './base.ts';
 import { useEffect, useRef } from 'preact/hooks';
 import type { View } from '../shared/types.ts';
@@ -56,16 +57,19 @@ export function unlockAudio() {
 /** Sound name to file URL, for whatever is in public/sounds/receipts. */
 const files = new Map<string, string>();
 const buffers = new Map<string, AudioBuffer>();
-const MUSIC_NAMES = ['lobby', 'think', 'speed', 'final'];
+/** Music is streamed, and can come as a numbered set: round-1, round-2… */
+const MUSIC = /^(lobby|round|think|speed|final)(-\d+)?$/;
+
+/** The files for a sound: `name`, or `name-1`, `name-2`… Uncut `-full` originals are never used. */
+const variants = (name: string) => [...files.keys()].filter((k) => k === name || (k.startsWith(`${name}-`) && /^\d+$/.test(k.slice(name.length + 1)))).sort();
 
 async function loadOwnSounds() {
   try {
     const list: string[] = await (await fetch(`${BASE}/api/sounds`)).json();
     for (const file of list) files.set(file.replace(/\.[a-z0-9]+$/i, '').toLowerCase(), `/sounds/receipts/${encodeURIComponent(file)}`);
     // Music may already be playing the built-in version.
-    const now = playing;
-    if (now && files.has(FILE_FOR[now])) { playing = null; music(now); }
-    await Promise.all([...files].filter(([name]) => !MUSIC_NAMES.includes(name)).map(async ([name, url]) => {
+    music(wanted);
+    await Promise.all([...files].filter(([name]) => !MUSIC.test(name) && !name.endsWith('-full')).map(async ([name, url]) => {
       buffers.set(name, await ctx!.decodeAudioData(await (await fetch(url)).arrayBuffer()));
     }));
   } catch (err) {
@@ -74,7 +78,8 @@ async function loadOwnSounds() {
 }
 
 function playFile(name: string): boolean {
-  const buffer = buffers.get(name);
+  const names = variants(name);
+  const buffer = buffers.get(names[Math.floor(Math.random() * names.length)] ?? '');
   if (!buffer || !ctx) return false;
   if (!audio.muted) {
     const src = ctx.createBufferSource();
@@ -158,6 +163,7 @@ const synth = {
   applause: () => { for (let i = 0; i < 110; i++) noise(Math.random() * 2.2, 0.05, { freq: 900 + Math.random() * 2200, q: 1.5, vol: 0.05 + Math.random() * 0.07, wet: true }); },
   tick: (urgent = false) => tone(urgent ? 1500 : 1100, 0, 0.05, { type: 'sine', vol: urgent ? 0.16 : 0.08 }),
   heartbeat: () => { tone(70, 0, 0.18, { type: 'sine', vol: 0.45, to: 45 }); tone(62, 0.2, 0.2, { type: 'sine', vol: 0.3, to: 40 }); },
+  alarm: () => [0, 0.14, 0.28, 0.42].forEach((at) => tone(1760, at, 0.09, { type: 'square', vol: 0.08 })),
   airhorn: () => [0, 0.22, 0.44].forEach((at, i) => [349, 440, 523].forEach((f) => tone(f, at, i === 2 ? 0.7 : 0.17, { type: 'sawtooth', vol: 0.07, wet: true }))),
   act: () => {
     sfx.whoosh();
@@ -173,13 +179,24 @@ const synth = {
   },
 };
 
+/** What a phone feels for each sound. On a computer these do nothing. */
+const FEEL: Partial<Record<keyof typeof synth, Haptic>> = {
+  tap: 'tap', select: 'select', lock: 'lock', flip: 'clue', coins: 'coins', stamp: 'stamp',
+  yourTurn: 'yourturn', correct: 'correct', wrong: 'wrong', fanfare: 'win',
+};
+
 export const sfx = Object.fromEntries(
-  Object.entries(synth).map(([name, built]) => [name, (arg?: never) => { if (!playFile(name.toLowerCase())) (built as (a?: never) => void)(arg); }]),
+  Object.entries(synth).map(([name, built]) => [name, (arg?: never) => {
+    const feel = FEEL[name as keyof typeof synth];
+    if (feel) haptic(feel);
+    if (!playFile(name.toLowerCase())) (built as (a?: never) => void)(arg);
+  }]),
 ) as typeof synth;
 
 // ── Music ──────────────────────────────────────────────────────────────────
 
-export type Track = 'house' | 'think' | 'rush' | 'verdict' | null;
+/** `pick` and `clue` are a normal round: the board, and a clue on it. */
+export type Track = 'house' | 'pick' | 'clue' | 'think' | 'rush' | 'verdict' | null;
 
 const LOOPS = {
   think: { bpm: 96, bass: [110, 0, 110, 0, 98, 0, 98, 131], lead: [440, 0, 523, 0, 392, 0, 494, 0], hat: false },
@@ -187,37 +204,58 @@ const LOOPS = {
   verdict: { bpm: 72, bass: [73, 0, 0, 0, 69, 0, 0, 0], lead: [294, 0, 311, 0, 294, 0, 277, 0], hat: false },
 };
 
+/** For each moment: which of your files to use (first that exists), and what plays without any. */
+const SOURCES = {
+  house: { own: ['lobby'], built: 'bg' },
+  pick: { own: ['round', 'lobby'], built: 'bg' },
+  clue: { own: ['round', 'think'], built: 'think' },
+  think: { own: ['think'], built: 'think' },
+  rush: { own: ['speed'], built: 'rush' },
+  verdict: { own: ['final'], built: 'verdict' },
+} as const;
+
 let timer: ReturnType<typeof setInterval> | null = null;
 let player: HTMLAudioElement | null = null;
-let playing: Track = null;
+/** What is sounding now, so moving between moments that share music doesn't restart it. */
+let playing = '';
 /** The track the game is asking for, remembered while muted. */
 let wanted: Track = null;
-
-/** Names your own files go by. */
-const FILE_FOR = { house: 'lobby', think: 'think', rush: 'speed', verdict: 'final' } as const;
+/** Where each set of tracks had got to. */
+const places = new Map<string, { index: number; time: number }>();
 
 export function music(track: Track) {
   wanted = track;
-  if (audio.muted) track = null;
-  if (track === playing) return;
-  playing = track;
+  const source = track && !audio.muted ? SOURCES[track] : null;
+  const name = source?.own.find((n) => variants(n).length);
+  const key = !source ? '' : name ?? source.built;
+  if (key === playing) return;
+  const old = places.get(playing);
+  if (old && player) old.time = player.currentTime;
+  playing = key;
   if (timer) clearInterval(timer);
   timer = null;
   player?.pause();
-  if (!track) return;
-  const own = files.get(FILE_FOR[track]);
-  if (own || track === 'house') {
+  if (!key) return;
+
+  if (name || key === 'bg') {
+    const list = name ? variants(name).map((n) => files.get(n)!) : [1, 2, 3, 4, 5, 6].map((n) => `/sounds/bg_music/${n}.mp3`);
+    let place = places.get(key);
+    if (!place) places.set(key, (place = { index: Math.floor(Math.random() * list.length), time: 0 }));
+    const here = place;
     player ??= new Audio();
     player.volume = 0.35;
-    player.loop = !!own;
-    const next = () => { player!.src = `/sounds/bg_music/${1 + Math.floor(Math.random() * 6)}.mp3`; };
-    if (own) player.src = own;
-    else next();
-    player.onended = own ? null : () => { next(); void player!.play().catch(() => {}); };
+    player.loop = list.length === 1;
+    player.src = list[here.index % list.length]!;
+    player.currentTime = here.time;
+    player.onended = () => {
+      here.index = (here.index + 1) % list.length;
+      player!.src = list[here.index]!;
+      void player!.play().catch(() => {});
+    };
     void player.play().catch(() => {});
     return;
   }
-  const loop = LOOPS[track];
+  const loop = LOOPS[key as keyof typeof LOOPS];
   const beat = 60 / loop.bpm / 2;
   let step = 0;
   timer = setInterval(() => {
@@ -225,7 +263,7 @@ export function music(track: Track) {
     if (loop.bass[i]) tone(loop.bass[i]!, 0, beat * 1.4, { type: 'sine', vol: 0.16 });
     if (loop.lead[i]) tone(loop.lead[i]!, 0, beat * 0.8, { type: 'triangle', vol: 0.04, wet: true });
     if (loop.hat) noise(0, 0.04, { type: 'highpass', freq: 7000, vol: i % 2 ? 0.05 : 0.1 });
-    if (track === 'verdict' && i % 4 === 0) sfx.heartbeat();
+    if (key === 'verdict' && i % 4 === 0) sfx.heartbeat();
   }, beat * 1000);
 }
 
@@ -251,8 +289,14 @@ export function useCues(view: View | null, big: boolean) {
       if (now.answered > before.answered) sfx.lock();
     }
     if (now.key === before.key) return;
+    if (!big) {
+      if (now.phase === 'intro' || now.phase === 'match' || now.phase === 'wager' || now.phase === 'vote') haptic('alert');
+      if (now.phase === 'over') haptic('win');
+    }
     switch (now.phase) {
       case 'intro': if (big) sfx.act(); break;
+      // The answer is coming up without everyone having locked in: time ran out.
+      case 'reveal': if (big && before.phase === 'clue' && before.answered < before.players) sfx.alarm(); break;
       case 'board': big ? sfx.deal(6) : view.pickerId === view.me?.id && sfx.yourTurn(); break;
       case 'clue': if (big) view.clue?.special ? sfx.airhorn() : sfx.print(); else sfx.flip(); break;
       case 'match': case 'wager': if (big) sfx.whoosh(); break;
@@ -262,9 +306,12 @@ export function useCues(view: View | null, big: boolean) {
   });
 }
 
-export function useTicks(msLeft: number | null, on: boolean) {
+export function useTicks(msLeft: number | null, on: boolean, phone = false) {
   const second = msLeft === null ? null : Math.ceil(msLeft / 1000);
   useEffect(() => {
-    if (on && second !== null && second > 0 && second <= 5) sfx.tick(second <= 3);
+    if (on && second !== null && second > 0 && second <= 5) {
+      sfx.tick(second <= 3);
+      if (phone) haptic(second <= 3 ? 'urgent' : 'tick');
+    }
   }, [second, on]);
 }

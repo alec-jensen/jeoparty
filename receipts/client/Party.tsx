@@ -4,7 +4,7 @@ import { api, forgetToken, loadToken, saveToken, useRoom } from './lib.ts';
 import { Lobby } from './Lobby.tsx';
 import { Play } from './Play.tsx';
 import { Backdrop, useScene } from './stage.tsx';
-import { Notice, Reactions, Toggles, Wordmark } from './ui.tsx';
+import { Notice, Reactions, SoundNote, Toggles, Wordmark } from './ui.tsx';
 
 function Join({ code, onJoined }: { code: string; onJoined: (token: string) => void }) {
   const [name, setName] = useState('');
@@ -37,6 +37,7 @@ function Join({ code, onJoined }: { code: string; onJoined: (token: string) => v
       ) : (
         <>
           {info && <p class="tagline"><em>{info.host}</em> wants your dirt.<br /><span class="muted">{info.players} already in</span></p>}
+          <SoundNote />
           <form class="panel stack" onSubmit={join}>
             <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Your name (as your friends know you)" maxLength={18} aria-label="Your name" autoComplete="nickname" />
             <button class="cta" disabled={busy || !name.trim()}>I'm in</button>
@@ -73,6 +74,7 @@ export function Party({ code }: { code: string }) {
     content = (
       <main class="page">
         {!room.connected && <div class="banner" role="status">Reconnecting…</div>}
+        {view.phase === 'lobby' && <SoundNote />}
         {view.phase === 'lobby' ? <Lobby view={view} room={room} token={token} /> : <Play view={view} room={room} />}
         <Reactions view={view} reactions={room.reactions} />
         {room.error && <div class="toast" role="alert">{room.error}</div>}
