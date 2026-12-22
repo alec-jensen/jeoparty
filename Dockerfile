@@ -34,6 +34,9 @@ COPY --from=build /app/server.mjs ./server.mjs
 COPY --from=build /app/drizzle.config.ts ./drizzle.config.ts
 COPY --from=build /app/src ./src
 COPY --from=build /app/tsconfig.json ./tsconfig.json
+# Receipts mode: its server code and built client.
+COPY --from=build /app/receipts ./receipts
+COPY --from=build /app/dist-receipts ./dist-receipts
 
 EXPOSE 3000
 

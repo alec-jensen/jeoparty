@@ -7,3 +7,4 @@ dist-receipts/
 .DS_Store
 /tmp/
 dev.db
+/backups/

@@ -10,3 +10,7 @@ coverage
 .env.*
 Dockerfile*
 docker-compose*.yml
+dist-receipts
+# Server-side data must never end up inside an image.
+/data
+/backups

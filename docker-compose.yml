@@ -1,34 +1,42 @@
+# Secrets live in .env (copy .env.example). Never write them in this file.
 services:
   db:
     image: mariadb:11
     restart: unless-stopped
     environment:
-      MARIADB_ROOT_PASSWORD: rootpassword
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?set it in .env}
       MARIADB_DATABASE: jeoparty
       MARIADB_USER: jeoparty
-      MARIADB_PASSWORD: jeoparty
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?set it in .env}
     volumes:
       - db_data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "jeoparty", "-pjeoparty"]
+      test: ["CMD-SHELL", "mariadb-admin ping -h localhost -u \"$$MARIADB_USER\" -p\"$$MARIADB_PASSWORD\""]
       interval: 5s
       timeout: 5s
       retries: 20
 
   app:
     build: .
+    image: jeoparty-app:${APP_VERSION:-dev}
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     ports:
-      - "3000:3000"
+      # Host address and port. The app still listens on 3000 inside the container.
+      - "100.100.39.151:3001:3000"
     environment:
-      DATABASE_URL: mysql://jeoparty:jeoparty@db:3306/jeoparty
-      JWT_SECRET: change-me-in-production
+      DATABASE_URL: mysql://jeoparty:${MARIADB_PASSWORD:?set it in .env}@db:3306/jeoparty
+      JWT_SECRET: ${JWT_SECRET:?set it in .env}
       PORT: "3000"
-      # PUBLIC_ORIGIN: "http://192.168.1.x:3000"  # set to your LAN IP or domain so the join QR/URL is correct
-      # DISABLE_REGISTRATION: "true"
+      # Where players reach the server, used in join links and QR codes.
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      DISABLE_REGISTRATION: ${DISABLE_REGISTRATION:-false}
+      RECEIPTS_DATA_DIR: /app/data
+    volumes:
+      - receipts_data:/app/data
 
 volumes:
   db_data:
+  receipts_data:
