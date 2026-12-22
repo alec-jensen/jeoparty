@@ -220,6 +220,14 @@ const qrSvg = await QRCode.toString(joinUrl, { type: 'svg', color: { dark: '#FFC
       0%, 100% { box-shadow: 0 0 24px rgba(255,200,61,0.25), 0 8px 0 #B88A1F; }
       50%       { box-shadow: 0 0 70px rgba(255,200,61,0.65), 0 8px 0 #B88A1F; }
     }
+
+    /* ── 3D set behind the presenter (see scripts/presenter-3d.ts) ─────── */
+    .p3d-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; }
+    html.p3d #scale-root { z-index: 1; }
+    html.p3d #lobbyScreen p { text-shadow: 0 2px 6px #0E0B22, 0 0 24px #0E0B22; }
+    html.p3d .presenter-root { background: transparent; overflow: visible; }
+    html.p3d .question-overlay { background: linear-gradient(180deg, rgba(26,19,64,0.93), rgba(15,10,40,0.93)); }
+    html.p3d #presenterGameOver { background: radial-gradient(ellipse at 50% 50%, rgba(31,25,71,0.82) 0%, rgba(14,11,34,0.55) 75%) !important; }
   </style>
 </head>
 <body>
@@ -285,6 +293,8 @@ const qrSvg = await QRCode.toString(joinUrl, { type: 'svg', color: { dark: '#FFC
 
   <script>
     import { createIntro, createLogoIdle } from '@/scripts/intro-3d';
+    import { startPresenter3d } from '@/scripts/presenter-3d';
+    startPresenter3d();
     // Expose to the inline script below so it can mount the Three.js intro
     (window as any).__createJeopartyIntro = (container: HTMLElement) =>
       createIntro(container, '/fonts/Anton.typeface.json');
@@ -1332,6 +1342,7 @@ const qrSvg = await QRCode.toString(joinUrl, { type: 'svg', color: { dark: '#FFC
         const h = document.createElement('div');
         h.className = 'presenter-cat-header';
         h.textContent = cat.title;
+        h.dataset.col = col;
         if (animate) h.style.animationDelay = `${col * 0.08}s`;
         presenterBoard.appendChild(h);
       });
@@ -1348,6 +1359,9 @@ const qrSvg = await QRCode.toString(joinUrl, { type: 'svg', color: { dark: '#FFC
           const cell = document.createElement('div');
           cell.className = 'presenter-q-cell' + (used ? ' used' : '');
           if (!used) cell.textContent = '$' + q.value;
+          cell.dataset.qid = q.id;
+          cell.dataset.value = q.value;
+          cell.dataset.col = col;
           if (animate) cell.style.animationDelay = `${0.25 + col * 0.08 + qi * 0.06}s`;
           presenterBoard.appendChild(cell);
         });

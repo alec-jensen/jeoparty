@@ -30,10 +30,11 @@ if (!process.env.ASTRO_NODE_AUTOSTART) {
   process.env.ASTRO_NODE_AUTOSTART = 'disabled';
 }
 
-const [{ handler }, { initDb }, { initWebSockets }] = await Promise.all([
+const [{ handler }, { initDb }, { initWebSockets }, { createReceipts }] = await Promise.all([
   import('./dist/server/entry.mjs'),
   import('./src/lib/db.ts'),
-  import('./src/lib/ws.ts')
+  import('./src/lib/ws.ts'),
+  import('./src/lib/receipts.ts')
 ]);
 
 const port = Number(process.env.PORT || 3000);
@@ -42,11 +43,16 @@ const port = Number(process.env.PORT || 3000);
 await initDb();
 console.log('Database initialized.');
 
+// Receipts mode lives under /receipts and keeps its own files; hosting it needs a login.
+const receipts = createReceipts();
+
 const server = createServer((req, res) => {
+  if (receipts.handles(req)) return receipts.handle(req, res);
   handler(req, res);
 });
 
 initWebSockets(server);
+receipts.attach(server);
 
 server.listen(port, () => {
   console.log(`Jeoparty listening on http://localhost:${port}`);
