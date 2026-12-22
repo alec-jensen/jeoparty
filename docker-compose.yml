@@ -1,6 +1,7 @@
 services:
   app:
     build: .
+    image: jeoparty-app:${APP_VERSION:-dev}
     restart: unless-stopped
     ports:
       - "3000:3000"

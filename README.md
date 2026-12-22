@@ -95,6 +95,19 @@ Then open http://localhost:3000.
 
 Settings are environment variables (or a `.env` file): see `.env.example`.
 
+### Deploying updates
+
+On the server, with a `.env` file next to `docker-compose.yml` (copy `.env.example`), deploy a
+git tag:
+
+```bash
+./deploy.sh latest
+```
+
+It warns you if a game is being played, builds the image, backs up games and photos to
+`backups/`, restarts, and waits for the app to answer. If something goes wrong it prints how to
+roll back. `./deploy.sh <tag>` picks a version.
+
 Shows and photos live in `data/` (the `data` volume under Docker). Back that up if you care
 about the stories. Shows untouched for 120 days are deleted. The files are not encrypted, so
 whoever runs the server could read them if they went looking.
