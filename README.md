@@ -91,7 +91,9 @@ Then open http://localhost:3000.
 - **Your own computer, for trying it out:** `docker compose --profile tunnel up -d`, then
   `docker compose logs tunnel` prints a public `trycloudflare.com` link. The link changes
   whenever the tunnel restarts, so don't rely on it for a week of collecting.
-- **Same Wi-Fi:** share `http://<your-computer's-IP>:3000`.
+- **Docker address:** `docker-compose.yml` publishes the app on `100.100.39.151:3001` only. Change
+  that line to serve it somewhere else.
+- **Same Wi-Fi, without Docker:** share `http://<your-computer's-IP>:3000`.
 
 Settings are environment variables (or a `.env` file): see `.env.example`.
 
