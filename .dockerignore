@@ -1,9 +1,16 @@
 node_modules
-dist
-data
-.env
+npm-debug.log
 .git
-.claude
+.gitignore
 .vscode
-tests
-backups
+dist
+.astro
+coverage
+.env
+.env.*
+Dockerfile*
+docker-compose*.yml
+dist-receipts
+# Server-side data must never end up inside an image.
+/data
+/backups
