@@ -1,26 +1,34 @@
 services:
+  db:
+    image: mariadb:11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: rootpassword
+      MARIADB_DATABASE: jeoparty
+      MARIADB_USER: jeoparty
+      MARIADB_PASSWORD: jeoparty
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "jeoparty", "-pjeoparty"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   app:
     build: .
-    image: jeoparty-app:${APP_VERSION:-dev}
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
-      # Host address and port. The app still listens on 3000 inside the container.
-      - "100.100.39.151:3001:3000"
+      - "3000:3000"
     environment:
-      # Secrets come from .env (see .env.example); never write them in this file.
-      # Set this if your server is public, so strangers can't create games.
-      HOST_PASSWORD: ${HOST_PASSWORD:-}
-    volumes:
-      - data:/data
-
-  # A free temporary public link, no account needed:
-  #   docker compose --profile tunnel up -d && docker compose logs tunnel
-  tunnel:
-    image: cloudflare/cloudflared:latest
-    profiles: [tunnel]
-    restart: unless-stopped
-    command: tunnel --no-autoupdate --url http://app:3000
-    depends_on: [app]
+      DATABASE_URL: mysql://jeoparty:jeoparty@db:3306/jeoparty
+      JWT_SECRET: change-me-in-production
+      PORT: "3000"
+      # PUBLIC_ORIGIN: "http://192.168.1.x:3000"  # set to your LAN IP or domain so the join QR/URL is correct
+      # DISABLE_REGISTRATION: "true"
 
 volumes:
-  data:
+  db_data:

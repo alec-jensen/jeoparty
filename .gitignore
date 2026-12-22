@@ -1,6 +1,7 @@
 node_modules/
 dist/
-data/
+.astro/
 .env
 .DS_Store
-backups/
+/tmp/
+dev.db
