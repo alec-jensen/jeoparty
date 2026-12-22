@@ -1,7 +1,7 @@
 // HTTP + WebSocket front end over the engine.
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -43,7 +43,9 @@ export interface AppOptions {
   dataDir: string;
   staticDir: string;
   /** Whether this request comes from someone allowed to host (a logged-in Jeoparty account). */
-  canCreate: (req: IncomingMessage) => Promise<boolean>;
+  account: (req: IncomingMessage) => Promise<string | null>;
+  /** Folder of the host's own sound files, if any. */
+  soundDir?: string;
 }
 
 /** Where Receipts is mounted. */
@@ -136,14 +138,14 @@ export function createApp(options: AppOptions) {
     return addPlayer(room, randomUUID(), randomBytes(18).toString('base64url'), name, rng);
   }
 
-  function createRoom(body: Record<string, unknown>) {
+  function createRoom(body: Record<string, unknown>, account: string) {
     if (store.rooms.size >= MAX_ROOMS) throw new Refused('This server is full.', 503);
     const name = cleanName(body.name);
     let code = '';
     do code = Array.from({ length: 5 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
     while (store.rooms.has(code));
     const room: Room = {
-      version: ROOM_VERSION, code, hostId: '', createdAt: Date.now(), touchedAt: Date.now(), phase: 'lobby', deadline: null,
+      version: ROOM_VERSION, code, hostId: '', account, createdAt: Date.now(), touchedAt: Date.now(), phase: 'lobby', deadline: null,
       duration: 0, paused: false, pausedLeft: null, settings: { minutes: 40, pace: 'normal', doubles: true },
       categories: DEFAULT_CATEGORIES.map(({ id, title }) => ({ id, title })), players: [], stories: [], show: null,
     };
@@ -160,10 +162,25 @@ export function createApp(options: AppOptions) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1);
     const method = req.method;
 
-    if (parts[0] === 'config' && method === 'GET') return { canCreate: await options.canCreate(req) };
+    if (parts[0] === 'config' && method === 'GET') return { canCreate: !!(await options.account(req)) };
+    if (parts[0] === 'sounds' && method === 'GET') {
+      const dir = options.soundDir;
+      return dir && existsSync(dir) ? readdirSync(dir).filter((f) => /\.(mp3|ogg|wav|m4a)$/i.test(f)) : [];
+    }
+    // The signed-in host's unfinished shows, with the key that lets them back in from any device.
+    if (parts[0] === 'mine' && method === 'GET') {
+      const account = await options.account(req);
+      if (!account) throw new Refused('Log in to your Jeoparty account.', 401);
+      return [...store.rooms.values()]
+        .filter((r) => r.account === account && r.phase !== 'over')
+        .sort((a, b) => b.touchedAt - a.touchedAt)
+        .slice(0, 3)
+        .map((r) => ({ code: r.code, phase: r.phase, players: r.players.length, stories: r.stories.length, token: r.players.find((p) => p.id === r.hostId)?.token }));
+    }
     if (parts[0] === 'rooms' && parts.length === 1 && method === 'POST') {
-      if (!(await options.canCreate(req))) throw new Refused('Log in to your Jeoparty account to host.', 401);
-      return createRoom(await readJson(req));
+      const account = await options.account(req);
+      if (!account) throw new Refused('Log in to your Jeoparty account to host.', 401);
+      return createRoom(await readJson(req), account);
     }
     if (parts[0] !== 'rooms' || !parts[1]) throw new Refused('Not found.', 404);
     const room = getRoom(parts[1]);

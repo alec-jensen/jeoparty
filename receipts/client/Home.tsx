@@ -32,6 +32,11 @@ export function Home() {
     <>
       <Backdrop high={wide} />
       <Toggles />
+      <nav class="modes" aria-label="Jeoparty">
+        <a class="brand" href="/">JEOPARTY</a>
+        <a href="/dashboard">Classic</a>
+        <a class="on" href={`${BASE}/`} aria-current="page">Receipts</a>
+      </nav>
       <main class="page home">
         <Wordmark big />
         <p class="tagline">The game show about <em>your own semester</em>.<br />Everyone confesses. Nobody signs. Guess who.</p>
@@ -48,7 +53,6 @@ export function Home() {
             <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Your name" maxLength={18} required autoComplete="nickname" aria-label="Your name" />
             <button class="cta" disabled={busy || !name.trim()}>Create and invite friends</button>
             {error && <div class="error">{error}</div>}
-            <a href="/dashboard">← Back to your boards</a>
           </form>
         )}
 

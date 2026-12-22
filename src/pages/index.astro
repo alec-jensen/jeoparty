@@ -1,593 +1,397 @@
 ---
 import '@/styles/global.css';
 import { db, schema } from '@/lib/db';
-import { eq, inArray, count } from 'drizzle-orm';
+import { and, eq, inArray, ne, desc } from 'drizzle-orm';
 import pkg from '../../package.json';
 
-const nextParam = Astro.url.searchParams.get('next') ?? '';
-const safeNext = /^\/[a-zA-Z0-9/_-]/.test(nextParam) ? nextParam : '';
 const host = Astro.locals.host;
 const disableReg = process.env.DISABLE_REGISTRATION === 'true';
 const version = pkg.version;
 
-type BoardRow = { id: number; title: string; updatedAt: Date | null; rounds: number; clues: number };
-let boards: BoardRow[] = [];
+// Only same-site paths may be followed after logging in ("//elsewhere" and "javascript:" are not).
+const nextParam = Astro.url.searchParams.get('next') ?? '';
+const nextUrl = /^\/(?![\/\\])[\w\-./?=&]*$/.test(nextParam) ? nextParam : '/dashboard';
+const showLogin = !host && Astro.url.searchParams.get('showLogin') === '1';
+
+interface BoardCard { id: number; title: string; updatedAt: Date | null; rounds: number; clues: number; categories: string[] }
+let boards: BoardCard[] = [];
+let openGames: { id: string; status: string; title: string }[] = [];
+
 if (host) {
-  const raw = await db
-    .select({ id: schema.boards.id, title: schema.boards.title, updatedAt: schema.boards.updatedAt })
+  const mine = await db.select({ id: schema.boards.id, title: schema.boards.title, updatedAt: schema.boards.updatedAt })
     .from(schema.boards)
-    .where(eq(schema.boards.hostId, host.hostId));
+    .where(eq(schema.boards.hostId, host.hostId))
+    .orderBy(desc(schema.boards.updatedAt));
+  const boardIds = mine.map(b => b.id);
+  const rounds = boardIds.length
+    ? await db.select().from(schema.rounds).where(inArray(schema.rounds.boardId, boardIds)).orderBy(schema.rounds.position)
+    : [];
+  const categories = rounds.length
+    ? await db.select().from(schema.categories).where(inArray(schema.categories.roundId, rounds.map(r => r.id))).orderBy(schema.categories.position)
+    : [];
+  const questions = categories.length
+    ? await db.select({ categoryId: schema.questions.categoryId }).from(schema.questions).where(inArray(schema.questions.categoryId, categories.map(c => c.id)))
+    : [];
 
-  if (raw.length) {
-    const boardIds = raw.map(b => b.id);
+  boards = mine.map(board => {
+    const own = rounds.filter(r => r.boardId === board.id);
+    const ids = new Set(categories.filter(c => own.some(r => r.id === c.roundId)).map(c => c.id));
+    return {
+      ...board,
+      rounds: own.length,
+      clues: questions.filter(q => ids.has(q.categoryId)).length,
+      categories: categories.filter(c => c.roundId === own[0]?.id).map(c => c.title).slice(0, 6),
+    };
+  });
 
-    const roundCounts = await db
-      .select({ boardId: schema.rounds.boardId, cnt: count() })
-      .from(schema.rounds)
-      .where(inArray(schema.rounds.boardId, boardIds))
-      .groupBy(schema.rounds.boardId);
-
-    const roundRows = await db
-      .select({ id: schema.rounds.id, boardId: schema.rounds.boardId })
-      .from(schema.rounds)
-      .where(inArray(schema.rounds.boardId, boardIds));
-    const roundIds = roundRows.map(r => r.id);
-
-    const questionCounts = roundIds.length ? await db
-      .select({ categoryId: schema.questions.categoryId, cnt: count() })
-      .from(schema.questions)
-      .where(inArray(schema.questions.categoryId,
-        (await db.select({ id: schema.categories.id })
-          .from(schema.categories)
-          .where(inArray(schema.categories.roundId, roundIds))).map(c => c.id)
-      ))
-      .groupBy(schema.questions.categoryId) : [];
-
-    const catRows = roundIds.length ? await db
-      .select({ id: schema.categories.id, roundId: schema.categories.roundId })
-      .from(schema.categories)
-      .where(inArray(schema.categories.roundId, roundIds)) : [];
-
-    const cluesByBoard = new Map<number, number>();
-    for (const cat of catRows) {
-      const round = roundRows.find(r => r.id === cat.roundId);
-      if (!round) continue;
-      const qc = questionCounts.find(q => q.categoryId === cat.id);
-      cluesByBoard.set(round.boardId, (cluesByBoard.get(round.boardId) ?? 0) + (qc?.cnt ?? 0));
-    }
-
-    const roundsByBoard = new Map(roundCounts.map(r => [r.boardId, r.cnt]));
-
-    boards = raw.map(b => ({
-      ...b,
-      rounds: roundsByBoard.get(b.id) ?? 0,
-      clues: cluesByBoard.get(b.id) ?? 0,
-    }));
-  }
+  // Games from the last day that nobody has ended, so a closed tab is easy to get back to.
+  const since = Date.now() - 24 * 60 * 60 * 1000;
+  const unfinished = await db.select({ id: schema.games.id, status: schema.games.status, createdAt: schema.games.createdAt, title: schema.boards.title })
+    .from(schema.games)
+    .innerJoin(schema.boards, eq(schema.games.boardId, schema.boards.id))
+    .where(and(eq(schema.games.hostId, host.hostId), ne(schema.games.status, 'finished')))
+    .orderBy(desc(schema.games.createdAt))
+    .limit(3);
+  openGames = unfinished.filter(g => !g.createdAt || new Date(g.createdAt).getTime() > since);
 }
 
-function timeAgo(d: Date | null) {
+function edited(d: Date | null) {
   if (!d) return '';
-  const diff = (Date.now() - new Date(d).getTime()) / 1000;
-  if (diff < 60) return 'Edited just now';
-  if (diff < 3600) return `Edited ${Math.floor(diff / 60)} min ago`;
-  if (diff < 86400) return `Edited ${Math.floor(diff / 3600)} hr ago`;
-  return `Edited ${Math.floor(diff / 86400)} days ago`;
+  const s = (Date.now() - new Date(d).getTime()) / 1000;
+  if (s < 3600) return `Edited ${Math.max(1, Math.floor(s / 60))} min ago`;
+  if (s < 86400) return `Edited ${Math.floor(s / 3600)} hr ago`;
+  const days = Math.floor(s / 86400);
+  return `Edited ${days} day${days === 1 ? '' : 's'} ago`;
 }
 
-const ACCENT_COLORS = ['var(--gold)', 'var(--magenta)', 'var(--mint)', 'var(--violet)'];
+const ACCENTS = ['var(--gold)', 'var(--magenta)', 'var(--mint)', 'var(--violet)'];
 ---
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width" />
-  <title>Jeoparty — Trivia night, your living room</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jeoparty — game night on your own screen</title>
   <style is:global>
-    /* ── Homepage layout ─────────────────────────────────── */
-    .hp-page {
-      min-height: 100vh;
-      display: flex; flex-direction: column;
-      background: radial-gradient(ellipse at 30% -10%, var(--bg3) 0%, var(--bg) 55%);
-    }
+    .hp-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 0; opacity: 0; transition: opacity 1.2s ease; }
+    .hp-canvas.on { opacity: 1; }
+    /* Keeps text readable over the moving set. */
+    .hp-scrim { position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      background: radial-gradient(ellipse 70% 60% at 50% 38%, rgba(14,11,34,0.72), rgba(14,11,34,0.25) 70%, rgba(14,11,34,0.6)); }
+    .hp { position: relative; z-index: 1; min-height: 100vh; display: flex; flex-direction: column; overflow-x: clip; }
+    .hp h1, .hp h2, .hp h3, .hp .btn, .hp-code { font-family: 'Anton', sans-serif; font-weight: 400; }
+    .hp-wrap { width: min(1080px, 100% - 40px); margin-inline: auto; }
 
-    /* Nav */
-    .hp-nav {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 22px 48px;
-    }
-    .hp-nav-logo { display: flex; align-items: baseline; gap: 10px; }
-    .hp-brand {
-      font-family: 'Anton', sans-serif; font-size: 28px; color: var(--gold);
-      letter-spacing: 0.02em; line-height: 1;
-    }
-    .hp-version {
-      font-size: 10px; color: var(--dim); letter-spacing: 0.24em;
-      padding: 3px 8px; border-radius: 4px; background: var(--bg2);
-    }
-    .hp-nav-links { display: flex; gap: 28px; align-items: center; }
-    .hp-nav-links a {
-      color: var(--dim); font-size: 14px; text-decoration: none; letter-spacing: 0.04em;
-      transition: color .15s;
-    }
-    .hp-nav-links a:hover { color: var(--ink); text-decoration: none; }
-    .hp-signin-btn {
-      background: transparent !important; color: var(--ink) !important;
-      border: 1px solid var(--line2) !important; padding: 8px 16px !important;
-      font-size: 12px !important; letter-spacing: 0.14em !important;
-      font-family: 'Anton', sans-serif !important; border-radius: 8px !important;
-      box-shadow: none !important; transition: border-color .15s !important;
-    }
-    .hp-signin-btn:hover { border-color: var(--dim) !important; transform: none !important; box-shadow: none !important; }
+    .hp .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; width: auto; cursor: pointer;
+      font-size: 17px; letter-spacing: 0.1em; line-height: 1; padding: 14px 22px; border-radius: 12px; border: 1.5px solid transparent;
+      text-decoration: none; box-shadow: none; transition: transform .15s, filter .15s, border-color .15s; }
+    .hp .btn:hover { transform: translateY(-2px); filter: brightness(1.08); text-decoration: none; box-shadow: none; }
+    .hp .btn:focus-visible, .hp a:focus-visible, .hp input:focus-visible { outline: 3px solid var(--mint); outline-offset: 2px; }
+    .hp .btn-gold { background: var(--gold); color: #0E0B22; box-shadow: 0 5px 0 #a8801f; }
+    .hp .btn-gold:hover { box-shadow: 0 7px 0 #a8801f; }
+    .hp .btn-pink { background: var(--magenta); color: #fff; box-shadow: 0 5px 0 #9c1f55; }
+    .hp .btn-pink:hover { box-shadow: 0 7px 0 #9c1f55; }
+    .hp .btn-ghost { background: rgba(14,11,34,0.55); color: var(--ink); border-color: var(--line2); font-size: 13px; padding: 10px 16px; }
 
-    /* Hero */
-    .hp-hero {
-      display: flex; gap: 48px; padding: 16px 48px 28px; flex: 1;
-    }
-    .hp-hero-left { flex: 1; padding-top: 8px; }
-    .hp-pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 14px; border-radius: 999px;
-      background: var(--bg2); border: 1px solid var(--line2);
-      font-size: 11px; color: var(--dim); letter-spacing: 0.14em;
-      margin-bottom: 20px;
-    }
-    .hp-pill-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--mint); flex-shrink: 0; }
-    .hp-h1 {
-      font-family: 'Anton', sans-serif; font-size: clamp(56px, 8.6vw, 160px);
-      line-height: 0.92; letter-spacing: 0.01em; margin: 0 0 22px;
-      color: var(--ink);
-    }
-    .hp-h1-gold { color: var(--gold); }
-    .hp-sub { max-width: 520px; color: var(--dim); font-size: 16px; line-height: 1.55; }
+    .hp-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 20px 0; }
+    .hp-brand { font-family: 'Anton', sans-serif; font-size: 26px; color: var(--gold); letter-spacing: 0.03em; }
+    .hp-version { font-size: 10px; color: var(--dim); letter-spacing: 0.2em; margin-left: 8px; }
+    .hp-nav-links { display: flex; gap: 12px; align-items: center; }
 
-    .hp-hero-right { width: 440px; flex-shrink: 0; display: flex; flex-direction: column; gap: 14px; }
+    .hp-hero { text-align: center; padding: 2vh 0 34px; }
+    .hp-logo { position: relative; height: clamp(90px, 19vw, 210px); width: min(880px, 100%); margin: 0 auto; }
+    .hp-logo-text { font-size: clamp(64px, 16vw, 170px); line-height: 1.1; color: var(--gold); text-shadow: 0 6px 0 #8a6516, 0 14px 40px rgba(0,0,0,0.5); }
+    .hp-logo canvas ~ .hp-logo-text { visibility: hidden; }
+    .hp-logo-text { position: absolute; inset: 0; display: grid; place-items: center; }
+    .hp-tagline { color: var(--ink); font-size: clamp(16px, 2.2vw, 20px); margin: 10px auto 0; max-width: 34em; text-shadow: 0 2px 10px #0E0B22; }
 
-    /* Host card */
-    .hp-host-card {
-      background: linear-gradient(160deg, var(--violet) 0%, #4830C9 100%);
-      border-radius: 18px; padding: 26px 28px;
-      box-shadow: 0 20px 50px rgba(124,92,255,0.32), inset 0 -8px 0 rgba(0,0,0,0.22);
-      position: relative; overflow: hidden;
-    }
-    .hp-host-card::before {
-      content: ''; position: absolute; right: -30px; top: -40px;
-      width: 140px; height: 140px; border-radius: 50%;
-      background: rgba(255,255,255,0.07); pointer-events: none;
-    }
-    .hp-host-lbl { font-size: 11px; color: rgba(255,255,255,0.7); letter-spacing: 0.22em; margin-bottom: 6px; }
-    .hp-host-title {
-      font-family: 'Anton', sans-serif; font-size: 42px; color: #fff; line-height: 1;
-      letter-spacing: 0.02em;
-    }
-    .hp-host-desc { margin-top: 12px; font-size: 13px; color: rgba(255,255,255,0.75); line-height: 1.5; }
-    .hp-host-actions { margin-top: 20px; display: flex; align-items: center; gap: 14px; }
-    .hp-new-room-btn {
-      background: var(--gold) !important; color: #0E0B22 !important;
-      font-family: 'Anton', sans-serif !important; font-size: 17px !important;
-      letter-spacing: 0.08em !important; padding: 13px 24px !important;
-      border-radius: 999px !important; border: none !important;
-      box-shadow: none !important;
-      transition: filter .15s !important;
-    }
-    .hp-new-room-btn:hover { filter: brightness(1.08) !important; transform: none !important; box-shadow: none !important; }
-    .hp-resume { font-size: 12px; color: rgba(255,255,255,0.6); letter-spacing: 0.06em; }
+    .hp-join { margin: 26px auto 0; max-width: 520px; background: rgba(23,18,52,0.82); backdrop-filter: blur(14px);
+      border: 1.5px solid var(--line2); border-radius: 20px; padding: 18px; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+    .hp-join label { display: block; font-size: 11px; letter-spacing: 0.24em; color: var(--dim); margin-bottom: 10px; }
+    .hp-join-row { display: flex; gap: 10px; }
+    .hp .hp-code { flex: 1; min-width: 0; width: 100%; text-align: center; text-transform: uppercase; font-size: 40px; letter-spacing: 0.3em;
+      padding: 6px 0 6px 0.3em; background: var(--bg); color: var(--ink); border: 2px solid var(--line2); border-radius: 12px; }
+    .hp .hp-code:focus { border-color: var(--gold); }
+    .hp .hp-code::placeholder { color: var(--dim2); }
+    .hp-note { font-size: 12px; color: var(--dim); margin-top: 10px; min-height: 1.4em; }
+    .hp-note.err { color: var(--red); }
 
-    /* Join card */
-    .hp-join-card {
-      background: var(--bg2); border-radius: 18px;
-      border: 1.5px solid var(--line2); padding: 22px 24px;
-    }
-    .hp-join-lbl { font-size: 11px; color: var(--dim); letter-spacing: 0.22em; margin-bottom: 12px; }
-    .hp-join-row { display: flex; gap: 8px; align-items: center; }
-    .hp-code-wrap { display: flex; gap: 6px; flex: 1; position: relative; }
-    .hp-code-input {
-      position: absolute; inset: 0; opacity: 0; cursor: text;
-      font-size: 1px; z-index: 2; width: 100%;
-    }
-    .hp-code-boxes { display: flex; gap: 6px; flex: 1; pointer-events: none; }
-    .hp-code-box {
-      flex: 1; height: 62px; border-radius: 10px;
-      background: var(--bg); border: 2px solid var(--gold);
-      display: flex; align-items: center; justify-content: center;
-      font-family: 'Anton', sans-serif; font-size: 32px; color: var(--ink);
-      letter-spacing: 0;
-    }
-    .hp-code-box.empty { border-color: var(--line2); color: var(--dim2); }
-    .hp-join-btn {
-      flex-shrink: 0; padding: 18px 20px !important;
-      background: var(--gold) !important; color: #0E0B22 !important;
-      font-family: 'Anton', sans-serif !important; font-size: 20px !important;
-      letter-spacing: 0.08em !important; border-radius: 12px !important;
-      border: none !important; box-shadow: none !important;
-      transition: filter .15s !important;
-    }
-    .hp-join-btn:hover { filter: brightness(1.08) !important; transform: none !important; }
-    .hp-join-note { margin-top: 10px; font-size: 12px; color: var(--dim); letter-spacing: 0.04em; }
+    .hp-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 40px; }
+    .hp-mode { border-radius: 22px; padding: 28px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; border: 1.5px solid var(--line2);
+      backdrop-filter: blur(10px); }
+    .hp-mode.classic { background: linear-gradient(155deg, rgba(124,92,255,0.92), rgba(52,35,150,0.9)); }
+    .hp-mode.receipts { background: linear-gradient(155deg, rgba(150,30,90,0.92), rgba(62,18,70,0.9)); }
+    .hp-mode h2 { font-size: clamp(30px, 4vw, 44px); line-height: 1; letter-spacing: 0.02em; }
+    .hp-mode p { color: rgba(255,255,255,0.84); font-size: 15px; flex: 1; }
+    .hp-facts { font-size: 11px; letter-spacing: 0.2em; color: rgba(255,255,255,0.7); }
 
-    /* Boards section */
-    .hp-boards { padding: 4px 48px 44px; }
-    .hp-boards-hdr {
-      display: flex; align-items: baseline; justify-content: space-between;
-      margin-bottom: 18px;
-    }
-    .hp-boards-title {
-      font-family: 'Anton', sans-serif; font-size: 26px; color: var(--ink);
-      letter-spacing: 0.04em;
-    }
-    .hp-boards-actions { display: flex; gap: 16px; align-items: center; }
-    .hp-browse-link {
-      color: var(--gold) !important; font-size: 12px; letter-spacing: 0.14em;
-      font-family: 'Anton', sans-serif; text-decoration: none !important;
-    }
-    .hp-browse-link:hover { text-decoration: none !important; opacity: .8; }
-    .hp-new-board-btn {
-      background: transparent !important; color: var(--ink) !important;
-      border: 1px solid var(--line2) !important; padding: 8px 16px !important;
-      font-size: 12px !important; letter-spacing: 0.14em !important;
-      font-family: 'Anton', sans-serif !important; border-radius: 8px !important;
-      box-shadow: none !important;
-    }
-    .hp-new-board-btn:hover { border-color: var(--dim) !important; transform: none !important; box-shadow: none !important; }
-    .hp-boards-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-    @media (max-width: 1100px) { .hp-boards-grid { grid-template-columns: repeat(3, 1fr); } }
-    @media (max-width: 800px)  { .hp-boards-grid { grid-template-columns: repeat(2, 1fr); } }
+    .hp-section { margin-bottom: 40px; }
+    .hp-section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+    .hp-section h2 { font-size: 24px; letter-spacing: 0.06em; }
+    .hp-panel { background: rgba(23,18,52,0.85); border: 1.5px solid var(--line); border-radius: 16px; }
+    .hp-live { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 18px; margin-bottom: 10px; border-color: var(--mint); }
+    .hp-live-code { font-family: 'Anton', sans-serif; font-size: 26px; letter-spacing: 0.16em; color: var(--mint); }
+    .hp-live-title { flex: 1; min-width: 140px; }
+    .hp-live-title small { display: block; color: var(--dim); }
 
-    /* Board card */
-    .hp-board-card {
-      background: var(--bg2);
-      border-radius: 14px; padding: 16px 16px 14px;
-      display: flex; flex-direction: column; gap: 12px;
-      position: relative; overflow: hidden;
-      text-decoration: none !important; color: var(--ink) !important;
-      border: 1.5px solid var(--line);
-      transition: border-color .15s, box-shadow .15s;
-    }
-    .hp-board-card:hover { text-decoration: none !important; border-color: var(--line2); }
-    .hp-board-card.featured { box-shadow: 0 0 28px var(--card-accent, var(--gold))33; }
-    .hp-board-mini {
-      display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
-      background: var(--bg); padding: 6px; border-radius: 6px;
-    }
-    .hp-mini-hdr { aspect-ratio: 1; border-radius: 1px; opacity: 0.85; }
-    .hp-mini-cell { aspect-ratio: 1; background: var(--bg3); border-radius: 1px; }
-    .hp-mini-empty { aspect-ratio: 1; background: transparent; border: 1px dashed var(--line); border-radius: 1px; }
-    .hp-board-name {
-      font-family: 'Anton', sans-serif; font-size: 17px; letter-spacing: 0.04em;
-      line-height: 1.1; color: var(--ink);
-    }
-    .hp-board-stats { font-size: 11px; color: var(--dim); letter-spacing: 0.04em; }
-    .hp-board-footer {
-      display: flex; align-items: center; justify-content: space-between;
-      font-size: 11px; color: var(--dim2);
-    }
-    .hp-play-link {
-      font-family: 'Anton', sans-serif; font-size: 12px; letter-spacing: 0.14em;
-    }
+    .hp-boards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+    .hp-board { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .hp-mini { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; background: var(--bg); padding: 5px; border-radius: 8px; min-height: 92px; }
+    .hp-mini-col { display: grid; grid-template-rows: 28px repeat(4, 1fr); gap: 3px; min-width: 0; }
+    .hp-mini-col span { border-radius: 2px; background: var(--bg3); }
+    .hp-mini-col span:first-child { background: var(--accent); color: #0E0B22; font: 700 8px/1.1 'Space Grotesk', sans-serif; text-transform: uppercase;
+      display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; padding: 1px; }
+    .hp-mini-none { display: grid; place-items: center; color: var(--dim2); font-size: 12px; }
+    .hp-board h3 { font-size: 18px; letter-spacing: 0.04em; text-transform: uppercase; overflow-wrap: anywhere; }
+    .hp-board-meta { font-size: 12px; color: var(--dim); flex: 1; }
+    .hp-board-actions { display: flex; gap: 8px; }
+    .hp-board-actions .btn { flex: 1; }
+    .hp-empty { padding: 34px; text-align: center; color: var(--dim); grid-column: 1 / -1; }
 
-    /* Footer */
-    .hp-footer {
-      padding: 14px 48px; display: flex; justify-content: space-between;
-      align-items: center; font-size: 11px; color: var(--dim2); letter-spacing: 0.1em;
-      border-top: 1px solid var(--line);
-    }
+    .hp-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; list-style: none; padding: 0; counter-reset: step; }
+    .hp-steps li { padding: 20px; counter-increment: step; }
+    .hp-steps li::before { content: counter(step); font: 400 40px/1 'Anton', sans-serif; color: var(--gold); }
+    .hp-steps b { display: block; margin: 8px 0 4px; }
+    .hp-steps span { color: var(--dim); font-size: 14px; }
 
-    /* Auth modal */
-    .hp-modal-overlay {
-      position: fixed; inset: 0; background: rgba(14,11,34,0.85);
-      backdrop-filter: blur(6px); z-index: 100;
-      display: flex; align-items: center; justify-content: center;
-      padding: 20px;
-    }
-    .hp-modal-overlay.hidden { display: none; }
-    .hp-modal {
-      background: var(--bg2); border: 1px solid var(--line2);
-      border-radius: 18px; padding: 32px 36px; width: 100%; max-width: 480px;
-      position: relative;
-    }
-    .hp-modal-close {
-      position: absolute; top: 16px; right: 16px;
-      background: transparent !important; border: none !important;
-      color: var(--dim) !important; font-size: 20px !important;
-      padding: 4px 8px !important; box-shadow: none !important;
-      cursor: pointer !important;
-    }
-    .hp-modal-close:hover { color: var(--ink) !important; transform: none !important; box-shadow: none !important; }
-    .hp-modal-title {
-      font-family: 'Anton', sans-serif; font-size: 24px; letter-spacing: 0.04em;
-      margin-bottom: 22px; color: var(--ink);
-    }
-    .hp-modal-tabs { display: flex; gap: 6px; margin-bottom: 20px; }
-    .hp-modal-tab {
-      padding: 7px 16px !important; border-radius: 8px !important;
-      background: transparent !important; border: 1px solid transparent !important;
-      color: var(--dim) !important; font-family: 'Anton', sans-serif !important;
-      font-size: 12px !important; letter-spacing: 0.14em !important;
-      cursor: pointer !important; box-shadow: none !important;
-      transition: color .15s !important;
-    }
-    .hp-modal-tab:hover { color: var(--ink) !important; transform: none !important; box-shadow: none !important; }
-    .hp-modal-tab.active {
-      background: var(--bg3) !important; color: var(--gold) !important;
-      border-color: var(--line2) !important;
-    }
-    .hp-form { display: flex; flex-direction: column; gap: 12px; }
-    .hp-form input {
-      width: 100%; background: var(--bg); border: 1px solid var(--line2);
-      border-radius: 10px; color: var(--ink); font-size: 14px;
-      padding: 12px 14px; outline: none;
-      font-family: 'Space Grotesk', sans-serif;
-    }
-    .hp-form input:focus { border-color: var(--gold); }
-    .hp-form-submit {
-      width: 100% !important; background: var(--gold) !important; color: #0E0B22 !important;
-      font-family: 'Anton', sans-serif !important; font-size: 16px !important;
-      letter-spacing: 0.1em !important; padding: 14px !important;
-      border-radius: 10px !important; border: none !important;
-      box-shadow: none !important; margin-top: 4px !important;
-    }
-    .hp-form-submit:hover { filter: brightness(1.08) !important; transform: none !important; box-shadow: none !important; }
-    .hp-auth-msg { font-size: 12px; color: var(--red); text-align: center; min-height: 1em; }
+    .hp-footer { margin-top: auto; border-top: 1px solid var(--line); padding: 16px 0; font-size: 11px; letter-spacing: 0.1em; color: var(--dim);
+      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 
-    /* Empty boards state */
-    .hp-boards-empty {
-      grid-column: 1 / -1; padding: 48px 24px; text-align: center;
-      background: var(--bg2); border-radius: 14px; border: 1.5px dashed var(--line2);
+    .hp-overlay { position: fixed; inset: 0; z-index: 10; background: rgba(14,11,34,0.85); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .hp-overlay.hidden { display: none; }
+    .hp-modal { width: 100%; max-width: 440px; background: var(--bg2); border: 1px solid var(--line2); border-radius: 18px; padding: 28px; }
+    .hp-modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .hp-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .hp .hp-tabs .btn[aria-selected='true'] { border-color: var(--gold); color: var(--gold); }
+    .hp form.hp-auth { display: flex; flex-direction: column; gap: 12px; }
+    .hp form.hp-auth[hidden] { display: none; }
+    .hp form.hp-auth input { width: 100%; background: var(--bg); border: 1px solid var(--line2); border-radius: 10px; color: var(--ink); font-size: 16px; padding: 12px 14px; }
+
+    @media (max-width: 760px) {
+      .hp-modes, .hp-steps { grid-template-columns: 1fr; }
+      .hp-version, .hp-nav .hp-github { display: none; }
+      .hp .hp-code { font-size: 30px; }
+      .hp-mode { padding: 22px; }
     }
-    .hp-boards-empty-title {
-      font-family: 'Anton', sans-serif; font-size: 18px; color: var(--dim);
-      letter-spacing: 0.04em; margin-bottom: 8px;
-    }
-    .hp-boards-empty-sub { font-size: 13px; color: var(--dim2); }
-    .hp-signin-prompt {
-      grid-column: 1 / -1; padding: 48px 24px; text-align: center;
-    }
-    .hp-signin-prompt-title {
-      font-family: 'Anton', sans-serif; font-size: 20px; color: var(--dim);
-      letter-spacing: 0.04em; margin-bottom: 12px;
-    }
+    @media (prefers-reduced-motion: reduce) { .hp .btn { transition: none; } .hp .btn:hover { transform: none; } }
   </style>
 </head>
 <body>
-<div class="hp-page">
-
-  <!-- Nav -->
-  <nav class="hp-nav">
-    <div class="hp-nav-logo">
-      <span class="hp-brand">JEOPARTY</span>
-      <span class="hp-version">v{version}</span>
-    </div>
+<div class="hp-scrim"></div>
+<div class="hp">
+  <nav class="hp-nav hp-wrap">
+    <div><span class="hp-brand">JEOPARTY</span><span class="hp-version">v{version}</span></div>
     <div class="hp-nav-links">
-      <a href={host ? '/dashboard' : '#'}>Boards</a>
-      <a href="#how">How it works</a>
-      <a href="https://github.com/alec-jensen/jeoparty" target="_blank" rel="noopener">GitHub</a>
-      {host
-        ? <a href="/api/auth/logout" style="color:var(--dim);font-size:14px;">Log Out</a>
-        : <button class="hp-signin-btn" id="openAuthBtn">SIGN IN</button>
-      }
+      <a class="btn btn-ghost hp-github" href="https://github.com/alec-jensen/jeoparty" target="_blank" rel="noopener">GITHUB</a>
+      {host ? (
+        <Fragment>
+          <a class="btn btn-ghost" href="/dashboard">DASHBOARD</a>
+          <button class="btn btn-ghost" id="logoutBtn" type="button">LOG OUT</button>
+        </Fragment>
+      ) : (
+        <button class="btn btn-ghost" data-open-auth type="button">SIGN IN</button>
+      )}
     </div>
   </nav>
 
-  <!-- Hero -->
-  <section class="hp-hero">
-    <!-- Left column -->
-    <div class="hp-hero-left">
-      <div class="hp-pill">
-        <span class="hp-pill-dot"></span>
-        SELF-HOSTED · OPEN SOURCE · NO ACCOUNTS
+  <header class="hp-hero hp-wrap">
+    <h1 class="hp-logo" id="logo" aria-label="Jeoparty"><span class="hp-logo-text" aria-hidden="true">JEOPARTY</span></h1>
+    <p class="hp-tagline">Game night on your own screen. Everyone buzzes in from their phone.</p>
+    <form class="hp-join" id="joinForm" novalidate>
+      <label for="code">GOT A CODE?</label>
+      <div class="hp-join-row">
+        <input class="hp-code" id="code" maxlength="5" placeholder="ABCD" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" />
+        <button class="btn btn-gold" type="submit">JOIN →</button>
       </div>
-      <h1 class="hp-h1">TRIVIA NIGHT,<br/><span class="hp-h1-gold">YOUR LIVING&nbsp;ROOM.</span></h1>
-      <p class="hp-sub">
-        Build a board in five minutes, beam it to the TV, and let everyone
-        buzz in from their phone. No installs. No accounts. No ads on the
-        big game-show buzzer in your friend's hand.
-      </p>
-    </div>
-
-    <!-- Right column -->
-    <div class="hp-hero-right">
-      <!-- Host card -->
-      <div class="hp-host-card">
-        <div class="hp-host-lbl">HOST A GAME</div>
-        <div class="hp-host-title">START A ROOM</div>
-        <p class="hp-host-desc">
-          Pick a board, cast to your TV, and share the 4-letter code with
-          your friends. The host runs the show from their phone.
-        </p>
-        <div class="hp-host-actions">
-          <button class="hp-new-room-btn" id="newRoomBtn">NEW ROOM →</button>
-          <span class="hp-resume">or resume last game</span>
-        </div>
-      </div>
-
-      <!-- Join card -->
-      <div class="hp-join-card">
-        <div class="hp-join-lbl">JOIN A GAME</div>
-        <div class="hp-join-row">
-          <div class="hp-code-wrap">
-            <input id="codeInput" class="hp-code-input" maxlength="4" autocomplete="off" spellcheck="false" />
-            <div class="hp-code-boxes" id="codeBoxes">
-              <div class="hp-code-box empty" id="cb0">&nbsp;</div>
-              <div class="hp-code-box empty" id="cb1">&nbsp;</div>
-              <div class="hp-code-box empty" id="cb2">&nbsp;</div>
-              <div class="hp-code-box empty" id="cb3">&nbsp;</div>
-            </div>
-          </div>
-          <button class="hp-join-btn" id="joinGoBtn">JOIN →</button>
-        </div>
-        <p class="hp-join-note">Players don't need to install anything — open the code on any phone.</p>
-      </div>
-    </div>
-  </section>
-
-  <!-- Your boards -->
-  <section class="hp-boards" id="how">
-    <div class="hp-boards-hdr">
-      <h2 class="hp-boards-title">YOUR BOARDS</h2>
-      <div class="hp-boards-actions">
-        <a href="#" class="hp-browse-link">BROWSE COMMUNITY →</a>
-        {host
-          ? <button class="hp-new-board-btn" id="newBoardBtn">+ NEW BOARD</button>
-          : null
-        }
-      </div>
-    </div>
-    <div class="hp-boards-grid">
-      {!host && (
-        <div class="hp-signin-prompt">
-          <div class="hp-signin-prompt-title">SIGN IN TO SEE YOUR BOARDS</div>
-          <button class="hp-new-room-btn" id="openAuthBtn2" style="display:inline-block;">SIGN IN →</button>
-        </div>
-      )}
-      {host && boards.length === 0 && (
-        <div class="hp-boards-empty">
-          <div class="hp-boards-empty-title">NO BOARDS YET</div>
-          <div class="hp-boards-empty-sub">Create your first board to get started.</div>
-        </div>
-      )}
-      {host && boards.map((b, i) => {
-        const accent = ACCENT_COLORS[i % ACCENT_COLORS.length];
-        return (
-          <a href={`/boards/${b.id}`} class="hp-board-card" style={`--card-accent:${accent};border-color:${i===0?accent:'var(--line)'}`}>
-            <div class="hp-board-mini">
-              {Array.from({length:5}).map((_) => (
-                <div class="hp-mini-hdr" style={`background:${accent}`}></div>
-              ))}
-              {Array.from({length:20}).map((_, j) => (
-                j % 3 === 0
-                  ? <div class="hp-mini-empty"></div>
-                  : <div class="hp-mini-cell"></div>
-              ))}
-            </div>
-            <div class="hp-board-name">{b.title.toUpperCase()}</div>
-            <div class="hp-board-stats">{b.rounds} round{b.rounds !== 1 ? 's' : ''} · {b.clues} clue{b.clues !== 1 ? 's' : ''}</div>
-            <div class="hp-board-footer">
-              <span>{timeAgo(b.updatedAt)}</span>
-              <span class="hp-play-link" style={`color:${accent}`}>PLAY →</span>
-            </div>
-          </a>
-        );
-      })}
-    </div>
-  </section>
-
-  <!-- Footer -->
-  <footer class="hp-footer">
-    <span>SELF-HOSTED · DEPLOY IN ONE COMMAND · MIT LICENSED</span>
-    <span>JEOPARTY IS A FAN PROJECT · NOT AFFILIATED WITH ANY GAME SHOW</span>
-  </footer>
-</div>
-
-<!-- Auth modal -->
-<div id="authModal" class="hp-modal-overlay hidden">
-  <div class="hp-modal">
-    <button class="hp-modal-close" id="closeAuthBtn">✕</button>
-    <div class="hp-modal-title">WELCOME BACK</div>
-    <div class="hp-modal-tabs">
-      <button class="hp-modal-tab active" data-tab="login">LOG IN</button>
-      {!disableReg && <button class="hp-modal-tab" data-tab="register">CREATE ACCOUNT</button>}
-    </div>
-    <form id="loginForm" class="hp-form">
-      <input name="email" type="email" placeholder="email@example.com" required autocomplete="email" />
-      <input name="password" type="password" placeholder="Password" required autocomplete="current-password" />
-      <button type="submit" class="hp-form-submit">LOG IN →</button>
+      <p class="hp-note" id="joinNote" role="status">No app, no account. Type the code on the big screen.</p>
     </form>
-    {!disableReg && (
-      <form id="registerForm" class="hp-form" style="display:none">
-        <input name="email" type="email" placeholder="email@example.com" required autocomplete="email" />
-        <input name="password" type="password" placeholder="Password (min 6 chars)" minlength="6" required autocomplete="new-password" />
-        <button type="submit" class="hp-form-submit">CREATE ACCOUNT →</button>
-      </form>
+  </header>
+
+  <main class="hp-wrap">
+    {host && (
+      <section class="hp-section" id="openSection" hidden={openGames.length === 0}>
+        <div class="hp-section-head"><h2>STILL OPEN</h2></div>
+        {openGames.map(g => (
+          <div class="hp-panel hp-live">
+            <span class="hp-live-code">{g.id}</span>
+            <span class="hp-live-title">{g.title}<small>Classic · {g.status === 'lobby' ? 'waiting in the lobby' : 'in progress'}</small></span>
+            <a class="btn btn-ghost" href={`/game/${g.id}`} target="_blank" rel="noopener">BIG SCREEN</a>
+            <a class="btn btn-gold" href={`/game/${g.id}/host`}>HOST CONTROLS</a>
+          </div>
+        ))}
+      </section>
     )}
-    <p id="authMsg" class="hp-auth-msg"></p>
-  </div>
+
+    <section class="hp-modes">
+      <article class="hp-mode classic">
+        <span class="hp-facts">YOUR QUESTIONS · YOU HOST</span>
+        <h2>JEOPARTY CLASSIC</h2>
+        <p>Write categories and clues, put the board on the TV, and run the show from your phone. Teams, Daily Doubles and a Final round included.</p>
+        {host
+          ? <a class="btn btn-gold" href="/dashboard">START A ROOM →</a>
+          : <button class="btn btn-gold" data-open-auth type="button">SIGN IN TO HOST →</button>}
+      </article>
+      <article class="hp-mode receipts">
+        <span class="hp-facts">3–20 PLAYERS · THEIR STORIES</span>
+        <h2>JEOPARTY RECEIPTS</h2>
+        <p>Friends send in things that happened to them, without names. Then everyone plays to work out who did what.</p>
+        <a class="btn btn-pink" href="/receipts/">{host ? 'START A SHOW →' : 'OPEN RECEIPTS →'}</a>
+      </article>
+    </section>
+
+    {host ? (
+      <section class="hp-section">
+        <div class="hp-section-head">
+          <h2>YOUR BOARDS</h2>
+          <button class="btn btn-ghost" id="newBoardBtn" type="button">+ NEW BOARD</button>
+        </div>
+        <div class="hp-boards">
+          {boards.length === 0 && <div class="hp-panel hp-empty">No boards yet. Make your first one to host a classic game.</div>}
+          {boards.map((b, i) => (
+            <article class="hp-panel hp-board" style={`--accent:${ACCENTS[i % ACCENTS.length]}`}>
+              {b.categories.length ? (
+                <div class="hp-mini" aria-hidden="true">
+                  {b.categories.map(title => <div class="hp-mini-col"><span>{title}</span><span></span><span></span><span></span><span></span></div>)}
+                </div>
+              ) : <div class="hp-mini hp-mini-none">Empty board</div>}
+              <h3>{b.title}</h3>
+              <div class="hp-board-meta">{b.rounds} round{b.rounds === 1 ? '' : 's'} · {b.clues} clue{b.clues === 1 ? '' : 's'}{b.updatedAt ? ` · ${edited(b.updatedAt)}` : ''}</div>
+              <div class="hp-board-actions">
+                <a class="btn btn-ghost" href={`/boards/${b.id}`}>EDIT</a>
+                <a class="btn btn-gold" href={`/dashboard?board=${b.id}`}>PLAY</a>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    ) : (
+      <section class="hp-section">
+        <div class="hp-section-head"><h2>HOW IT WORKS</h2></div>
+        <ol class="hp-steps">
+          <li class="hp-panel"><b>Set it up</b><span>Sign in, build a board or start a Receipts show.</span></li>
+          <li class="hp-panel"><b>Share the code</b><span>Put it on the TV. Players join from any phone.</span></li>
+          <li class="hp-panel"><b>Play</b><span>Buzz in, guess, wager, and argue about it afterwards.</span></li>
+        </ol>
+      </section>
+    )}
+  </main>
+
+  <footer class="hp-footer hp-wrap">
+    <span>SELF-HOSTED · MIT LICENSED</span>
+    <span>A FAN PROJECT · NOT AFFILIATED WITH ANY GAME SHOW</span>
+  </footer>
+
+  {!host && (
+    <div id="authModal" class={`hp-overlay${showLogin ? '' : ' hidden'}`} role="dialog" aria-modal="true" aria-label="Sign in">
+      <div class="hp-modal">
+        <div class="hp-modal-head">
+          <h2>HOST SIGN IN</h2>
+          <button class="btn btn-ghost" id="closeAuth" type="button" aria-label="Close">✕</button>
+        </div>
+        {!disableReg && (
+          <div class="hp-tabs" role="tablist">
+            <button class="btn btn-ghost" type="button" role="tab" data-tab="loginForm" aria-selected="true">LOG IN</button>
+            <button class="btn btn-ghost" type="button" role="tab" data-tab="registerForm" aria-selected="false">CREATE ACCOUNT</button>
+          </div>
+        )}
+        <form id="loginForm" class="hp-auth">
+          <input name="email" type="email" placeholder="email@example.com" required autocomplete="email" />
+          <input name="password" type="password" placeholder="Password" required autocomplete="current-password" />
+          <button class="btn btn-gold" type="submit">LOG IN →</button>
+        </form>
+        {!disableReg && (
+          <form id="registerForm" class="hp-auth" hidden>
+            <input name="email" type="email" placeholder="email@example.com" required autocomplete="email" />
+            <input name="password" type="password" placeholder="Password (min 6 characters)" minlength="6" required autocomplete="new-password" />
+            <button class="btn btn-gold" type="submit">CREATE ACCOUNT →</button>
+          </form>
+        )}
+        <p class="hp-note err" id="authMsg" role="alert"></p>
+      </div>
+    </div>
+  )}
 </div>
 
-<script is:inline>
-  // @ts-nocheck
-  const params = new URLSearchParams(location.search);
-  const nextUrl = params.get('next') || '/dashboard';
-  const shouldShowLogin = params.get('showLogin') === '1';
+<script>
+  import { startHomeScene } from '@/scripts/home-3d';
+  startHomeScene(document.getElementById('logo')!);
+</script>
+<script is:inline define:vars={{ nextUrl }}>
+  // One box for both games: board game codes have 4 letters, Receipts codes 5.
+  const code = document.getElementById('code');
+  const note = document.getElementById('joinNote');
+  code.addEventListener('input', () => {
+    code.value = code.value.toUpperCase().replace(/[^A-Z]/g, '');
+    note.classList.remove('err');
+  });
+  document.getElementById('joinForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (code.value.length === 4) location.href = `/join?code=${code.value}`;
+    else if (code.value.length === 5) location.href = `/receipts/p/${code.value}`;
+    else {
+      note.textContent = 'Codes are 4 or 5 letters.';
+      note.classList.add('err');
+      code.focus();
+    }
+  });
 
-  // Code boxes
-  const codeInput = document.getElementById('codeInput');
-  const cbs = [0,1,2,3].map(i => document.getElementById(`cb${i}`));
-  function updateBoxes() {
-    const v = (codeInput.value || '').toUpperCase().replace(/[^A-Z]/g,'').slice(0,4);
-    codeInput.value = v;
-    cbs.forEach((cb, i) => {
-      if (cb) {
-        cb.textContent = v[i] || ' ';
-        cb.classList.toggle('empty', !v[i]);
+  // Receipts shows live in the game server, not the database, so they are listed from there.
+  const openSection = document.getElementById('openSection');
+  if (openSection) {
+    fetch('/receipts/api/mine').then((r) => (r.ok ? r.json() : [])).then((shows) => {
+      for (const show of shows) {
+        const row = document.createElement('div');
+        row.className = 'hp-panel hp-live';
+        row.innerHTML = '<span class="hp-live-code"></span><span class="hp-live-title">Receipts<small></small></span><a class="btn btn-ghost" target="_blank" rel="noopener">BIG SCREEN</a><a class="btn btn-pink">OPEN SHOW</a>';
+        row.querySelector('.hp-live-code').textContent = show.code;
+        row.querySelector('small').textContent = `${show.players} player${show.players === 1 ? '' : 's'} · ${show.stories} stor${show.stories === 1 ? 'y' : 'ies'}`;
+        const [screen, open] = row.querySelectorAll('a');
+        screen.href = `/receipts/tv/${show.code}`;
+        open.href = `/receipts/p/${show.code}`;
+        open.addEventListener('click', () => { try { localStorage.setItem(`jp:${show.code}`, show.token); } catch {} });
+        openSection.append(row);
+        openSection.hidden = false;
       }
-    });
-  }
-  if (codeInput) {
-    codeInput.addEventListener('input', updateBoxes);
-    document.getElementById('codeBoxes')?.addEventListener('click', () => codeInput.focus());
-    document.getElementById('joinGoBtn')?.addEventListener('click', () => {
-      const code = (codeInput.value || '').toUpperCase().trim();
-      if (code.length === 4) location.href = `/join?code=${code}`;
-      else { codeInput.focus(); }
-    });
+    }).catch(() => {});
   }
 
-  // New board
+  document.getElementById('logoutBtn')?.addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' } });
+    location.href = '/';
+  });
   document.getElementById('newBoardBtn')?.addEventListener('click', async () => {
-    const res = await fetch('/api/boards', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({ title: 'New Jeoparty Board' }) });
-    if (res.ok) { const b = await res.json(); location.href = `/boards/${b.id}`; }
+    const res = await fetch('/api/boards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'New Jeoparty Board' }) });
+    if (res.ok) location.href = `/boards/${(await res.json()).id}`;
   });
 
-  // New room (non-logged-in: open auth; logged-in: dashboard)
-  document.getElementById('newRoomBtn')?.addEventListener('click', () => {
-    const isLoggedIn = document.getElementById('newBoardBtn') !== null;
-    if (isLoggedIn) location.href = '/dashboard';
-    else openModal();
-  });
-
-  // Auth modal
   const modal = document.getElementById('authModal');
-  function openModal() { modal?.classList.remove('hidden'); }
-  function closeModal() { modal?.classList.add('hidden'); }
-  document.getElementById('openAuthBtn')?.addEventListener('click', openModal);
-  document.getElementById('openAuthBtn2')?.addEventListener('click', openModal);
-  document.getElementById('closeAuthBtn')?.addEventListener('click', closeModal);
-  modal?.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
-
-  if (shouldShowLogin) {
-    openModal();
-  }
-
-  // Modal tabs
-  document.querySelectorAll('.hp-modal-tab').forEach(tab => {
-    tab.addEventListener('click', () => {
-      document.querySelectorAll('.hp-modal-tab').forEach(t => t.classList.remove('active'));
-      tab.classList.add('active');
-      const which = tab.dataset.tab;
-      const lf = document.getElementById('loginForm');
-      const rf = document.getElementById('registerForm');
-      if (lf) lf.style.display = which === 'login' ? '' : 'none';
-      if (rf) rf.style.display = which === 'register' ? '' : 'none';
-      document.getElementById('authMsg').textContent = '';
-    });
-  });
-
-  // Auth forms
   const msg = document.getElementById('authMsg');
-  function wireForm(formId, url, redirect) {
-    const form = document.getElementById(formId);
-    if (!form) return;
-    form.addEventListener('submit', async (e) => {
+  const setModal = (open) => {
+    modal?.classList.toggle('hidden', !open);
+    if (open) modal?.querySelector('form:not([hidden]) input')?.focus();
+  };
+  document.querySelectorAll('[data-open-auth]').forEach((b) => b.addEventListener('click', () => setModal(true)));
+  document.getElementById('closeAuth')?.addEventListener('click', () => setModal(false));
+  modal?.addEventListener('click', (e) => { if (e.target === modal) setModal(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setModal(false); });
+  if (modal && !modal.classList.contains('hidden')) setModal(true);
+
+  document.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => {
+    document.querySelectorAll('[data-tab]').forEach((t) => {
+      t.setAttribute('aria-selected', String(t === tab));
+      document.getElementById(t.dataset.tab).hidden = t !== tab;
+    });
+    msg.textContent = '';
+  }));
+
+  for (const [id, url, to] of [['loginForm', '/api/auth/login', nextUrl], ['registerForm', '/api/auth/register', nextUrl]]) {
+    document.getElementById(id)?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (msg) msg.textContent = '';
-      const body = Object.fromEntries(new FormData(form).entries());
-      const res = await fetch(url, { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(body) });
-      if (res.ok) { location.href = redirect; return; }
-      const json = await res.json().catch(() => ({}));
-      if (msg) { msg.textContent = json.error || 'Request failed.'; }
+      msg.textContent = '';
+      const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+      if (res.ok) { location.href = to; return; }
+      msg.textContent = (await res.json().catch(() => ({}))).error || 'Request failed.';
     });
   }
-  wireForm('loginForm', '/api/auth/login', nextUrl);
-  wireForm('registerForm', '/api/auth/register', '/dashboard');
 </script>
 </body>
 </html>

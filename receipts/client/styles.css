@@ -151,8 +151,23 @@ details[open] > summary { margin-bottom: 0.8rem; }
 .wordmark { display: flex; justify-content: center; font: 400 1.7rem var(--display); letter-spacing: 0.06em; perspective: 500px; }
 .wordmark span { display: inline-block; color: var(--paper); text-shadow: 0 1px 0 var(--pink), 0 2px 0 var(--pink), 0 3px 0 #b3125c, 0 4px 0 #8a0d48, 0 8px 18px rgba(255, 46, 136, 0.5); animation: flipin 0.6s calc(var(--i) * 0.06s) ease both, bob 3.4s calc(var(--i) * 0.15s + 1s) ease-in-out infinite; }
 .wordmark.big { font-size: clamp(3.4rem, 17vw, 6rem); }
+/* "JEOPARTY" sits above, so both games read as one product. */
+.wordmark { flex-wrap: wrap; }
+.wordmark small { width: 100%; text-align: center; font-size: 0.42em; letter-spacing: 0.45em; text-indent: 0.45em; color: var(--gold); }
 /* The 3D title replaces the flat one on the landing page when it can. */
 html.has3d .home .wordmark { visibility: hidden; height: 24vh; }
+
+.modes { display: flex; align-items: center; gap: 0.3rem; align-self: center; padding: 0.3rem; border-radius: 99px; background: rgba(14, 11, 34, 0.8); border: 1px solid var(--edge); }
+.modes a { padding: 0.4rem 0.9rem; border-radius: 99px; color: var(--text); text-decoration: none; font-weight: 700; font-size: 0.9rem; }
+.modes a.on { background: var(--pink); color: #fff; }
+.modes .brand { font: 400 1.05rem var(--display); color: var(--gold); letter-spacing: 0.05em; }
+
+/* ── How it works (landing page) ───────────────────────────────────────── */
+.how { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.7rem; counter-reset: how; }
+.how li { counter-increment: how; display: grid; grid-template-columns: auto 1fr; column-gap: 0.9rem; align-items: center; padding: 0.8rem 1rem; border-radius: 16px; background: rgba(23, 18, 52, 0.85); border: 1px solid var(--edge); }
+.how li::before { content: counter(how); grid-row: span 2; font: 400 2rem/1 var(--display); color: var(--gold); min-width: 1.2em; text-align: center; }
+.how b { font-family: var(--display); font-weight: 400; font-size: 1.2rem; letter-spacing: 0.03em; }
+.how span { opacity: 0.8; font-size: 0.95rem; }
 @keyframes flipin { from { opacity: 0; transform: rotateX(-100deg) translateY(30px); } }
 @keyframes bob { 50% { transform: translateY(-4px) rotateX(10deg); } }
 
@@ -493,4 +508,11 @@ button.no { background: linear-gradient(#ff6b9f, #c4105c); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
   .reactions > span { animation: none; bottom: 1rem; }
+}
+
+/* Narrow phones: keep the game switch clear of the sound and 3D buttons. */
+@media (max-width: 620px) {
+  .modes { align-self: flex-start; gap: 0; padding: 0.2rem; }
+  .modes a { padding: 0.45rem 0.55rem; font-size: 0.8rem; }
+  .modes .brand { font-size: 0.9rem; }
 }

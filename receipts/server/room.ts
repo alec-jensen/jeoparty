@@ -84,6 +84,8 @@ export interface Room {
   version: number;
   code: string;
   hostId: string;
+  /** The Jeoparty account that started the show. Shows made before this was recorded have none. */
+  account?: string;
   createdAt: number;
   touchedAt: number;
   phase: Phase;

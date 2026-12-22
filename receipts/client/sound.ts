@@ -1,4 +1,6 @@
-// Every effect and most of the music is synthesized here.
+// Effects and most of the music are synthesized here. A file in public/sounds/receipts named after a
+// sound (see the README there) is played instead of the built-in one.
+import { BASE } from './base.ts';
 import { useEffect, useRef } from 'preact/hooks';
 import type { View } from '../shared/types.ts';
 import { stage } from './stage.tsx';
@@ -17,6 +19,7 @@ export const audio = {
     this.muted = !this.muted;
     write('rc:mute', this.muted ? '1' : '0');
     if (master) master.gain.value = this.muted ? 0 : 0.8;
+    music(wanted);
   },
 };
 
@@ -41,8 +44,45 @@ export function unlockAudio() {
     noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
     const n = noiseBuffer.getChannelData(0);
     for (let i = 0; i < n.length; i++) n[i] = Math.random() * 2 - 1;
+    void loadOwnSounds();
   }
   void ctx.resume();
+  // Browsers only let audio start from a tap, so a track refused earlier gets another go here.
+  if (player?.paused && playing) void player.play().catch(() => {});
+}
+
+// ── Your own files ─────────────────────────────────────────────────────────
+
+/** Sound name to file URL, for whatever is in public/sounds/receipts. */
+const files = new Map<string, string>();
+const buffers = new Map<string, AudioBuffer>();
+const MUSIC_NAMES = ['lobby', 'think', 'speed', 'final'];
+
+async function loadOwnSounds() {
+  try {
+    const list: string[] = await (await fetch(`${BASE}/api/sounds`)).json();
+    for (const file of list) files.set(file.replace(/\.[a-z0-9]+$/i, '').toLowerCase(), `/sounds/receipts/${encodeURIComponent(file)}`);
+    // Music may already be playing the built-in version.
+    const now = playing;
+    if (now && files.has(FILE_FOR[now])) { playing = null; music(now); }
+    await Promise.all([...files].filter(([name]) => !MUSIC_NAMES.includes(name)).map(async ([name, url]) => {
+      buffers.set(name, await ctx!.decodeAudioData(await (await fetch(url)).arrayBuffer()));
+    }));
+  } catch (err) {
+    console.warn('Could not load custom sounds', err);
+  }
+}
+
+function playFile(name: string): boolean {
+  const buffer = buffers.get(name);
+  if (!buffer || !ctx) return false;
+  if (!audio.muted) {
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(master);
+    src.start();
+  }
+  return true;
 }
 
 interface ToneOptions { type?: OscillatorType; vol?: number; to?: number; wet?: boolean; attack?: number }
@@ -90,7 +130,7 @@ function noise(at: number, len: number, o: NoiseOptions = {}) {
 const notes = (freqs: number[], step: number, len: number, o?: ToneOptions, at = 0) =>
   freqs.forEach((f, i) => tone(f, at + i * step, len, o));
 
-export const sfx = {
+const synth = {
   tap: () => tone(620, 0, 0.06, { type: 'sine', vol: 0.09, to: 420 }),
   select: () => notes([660, 990], 0.05, 0.1, { type: 'square', vol: 0.05 }),
   join: () => { tone(330, 0, 0.14, { to: 880, type: 'sine', vol: 0.2, wet: true }); tone(1320, 0.11, 0.2, { vol: 0.08, wet: true }); },
@@ -133,6 +173,10 @@ export const sfx = {
   },
 };
 
+export const sfx = Object.fromEntries(
+  Object.entries(synth).map(([name, built]) => [name, (arg?: never) => { if (!playFile(name.toLowerCase())) (built as (a?: never) => void)(arg); }]),
+) as typeof synth;
+
 // ── Music ──────────────────────────────────────────────────────────────────
 
 export type Track = 'house' | 'think' | 'rush' | 'verdict' | null;
@@ -144,26 +188,33 @@ const LOOPS = {
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
-let house: HTMLAudioElement | null = null;
+let player: HTMLAudioElement | null = null;
 let playing: Track = null;
+/** The track the game is asking for, remembered while muted. */
+let wanted: Track = null;
+
+/** Names your own files go by. */
+const FILE_FOR = { house: 'lobby', think: 'think', rush: 'speed', verdict: 'final' } as const;
 
 export function music(track: Track) {
+  wanted = track;
   if (audio.muted) track = null;
   if (track === playing) return;
   playing = track;
   if (timer) clearInterval(timer);
   timer = null;
-  house?.pause();
+  player?.pause();
   if (!track) return;
-  if (track === 'house') {
-    if (!house) {
-      house = new Audio();
-      house.volume = 0.16;
-      const next = () => { house!.src = `/sounds/bg_music/${1 + Math.floor(Math.random() * 6)}.mp3`; };
-      next();
-      house.onended = () => { next(); void house!.play().catch(() => {}); };
-    }
-    void house.play().catch(() => {});
+  const own = files.get(FILE_FOR[track]);
+  if (own || track === 'house') {
+    player ??= new Audio();
+    player.volume = 0.35;
+    player.loop = !!own;
+    const next = () => { player!.src = `/sounds/bg_music/${1 + Math.floor(Math.random() * 6)}.mp3`; };
+    if (own) player.src = own;
+    else next();
+    player.onended = own ? null : () => { next(); void player!.play().catch(() => {}); };
+    void player.play().catch(() => {});
     return;
   }
   const loop = LOOPS[track];

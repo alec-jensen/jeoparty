@@ -12,7 +12,7 @@ import type { ServerMessage, View } from '../shared/types.ts';
 const dir = mkdtempSync(join(tmpdir(), 'jeoparty-'));
 // Stands in for the Jeoparty server: hosting needs the right cookie.
 function start() {
-  const app = createApp({ dataDir: dir, staticDir: join(dir, 'static'), canCreate: async (req) => req.headers.cookie === 'host=yes' });
+  const app = createApp({ dataDir: dir, staticDir: join(dir, 'static'), account: async (req) => (req.headers.cookie === 'host=yes' ? '1' : null) });
   const server = createServer((req, res) => app.handle(req, res));
   app.attach(server);
   return { ...app, server, stop: () => { app.close(); server.closeAllConnections(); server.close(); } };

@@ -3,7 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { AVATAR_COLORS, AVATAR_FACES, type Award, type PublicPlayer, type RecapItem, type Result, type View } from '../shared/types.ts';
 import { useCountdown, type Reaction } from './lib.ts';
-import { audio, music, sfx } from './sound.ts';
+import { audio, sfx } from './sound.ts';
 import { setting3d, stage } from './stage.tsx';
 
 export const pts = (n: number) => n.toLocaleString('en-US');
@@ -21,7 +21,8 @@ export function Avatar({ player, size = 40 }: { player: Pick<PublicPlayer, 'colo
 
 export function Wordmark({ big }: { big?: boolean }) {
   return (
-    <div class={big ? 'wordmark big' : 'wordmark'} aria-label="Receipts">
+    <div class={big ? 'wordmark big' : 'wordmark'} aria-label="Jeoparty Receipts">
+      <small aria-hidden="true">JEOPARTY</small>
       {[...'RECEIPTS'].map((c, i) => <span key={i} style={{ '--i': i }} aria-hidden="true">{c}</span>)}
     </div>
   );
@@ -32,7 +33,7 @@ export function Toggles() {
   const redraw = () => force((n) => n + 1);
   return (
     <div class="toggles">
-      <button class="icon" aria-label={audio.muted ? 'Turn sound on' : 'Mute sound'} onClick={() => { audio.toggle(); if (audio.muted) music(null); redraw(); }}>
+      <button class="icon" aria-label={audio.muted ? 'Turn sound on' : 'Mute sound'} onClick={() => { audio.toggle(); redraw(); }}>
         {audio.muted ? '🔇' : '🔊'}
       </button>
       <button class="icon" aria-pressed={setting3d.on} aria-label="Toggle 3D background" onClick={() => { setting3d.toggle(); redraw(); }}>

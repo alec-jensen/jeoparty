@@ -184,6 +184,9 @@ const globalLastPlayed = gameStatRows.reduce((best: string | null, g) => {
       font-size: 10px; color: var(--dim2); letter-spacing: .14em;
       border: 1px solid var(--line); padding: 2px 6px; border-radius: 4px; flex-shrink: 0;
     }
+    .db-modes { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--bg2); border: 1px solid var(--line2); flex-shrink: 0; }
+    .db-modes a { font-family: 'Anton', sans-serif; font-size: 13px; letter-spacing: .12em; padding: 6px 16px; border-radius: 999px; color: var(--dim); text-decoration: none; }
+    .db-modes a.on { background: var(--gold); color: #0E0B22; }
     .db-top-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
     .db-ghost-btn {
       background: transparent; color: var(--ink);
@@ -455,6 +458,10 @@ const globalLastPlayed = gameStatRows.reduce((best: string | null, g) => {
       <input id="searchInput" placeholder={`Search ${allCount} boards, tags, categories…`} autocomplete="off" />
       <span class="db-search-kbd">⌘K</span>
     </div>
+    <nav class="db-modes" aria-label="Game">
+      <a class="on" href="/dashboard" aria-current="page">CLASSIC</a>
+      <a href="/receipts/">RECEIPTS</a>
+    </nav>
     <div class="db-top-right">
       <button class="db-ghost-btn" id="newBoardBtn">+ NEW BOARD</button>
       <button class="db-icon-btn" title="Help">?</button>
@@ -606,11 +613,6 @@ const globalLastPlayed = gameStatRows.reduce((best: string | null, g) => {
 
     <!-- Launch rail -->
     <aside class="db-launch">
-      <a href="/receipts/" style="display:block;text-decoration:none;padding:14px 16px;border-radius:12px;border:1px solid rgba(255,61,142,.55);background:linear-gradient(135deg,rgba(255,61,142,.22),rgba(124,92,255,.22));color:var(--ink);">
-        <div style="font-family:'Anton',sans-serif;font-size:22px;letter-spacing:.04em;">🧾 RECEIPTS MODE</div>
-        <div style="font-size:11px;color:var(--dim);line-height:1.5;margin-top:4px;">No board needed. Friends send in what happened to them, then everyone guesses who.</div>
-      </a>
-
       <div>
         <div class="db-launch-lbl">START A GAME</div>
         <div class="db-launch-title" id="launchTitle">—</div>
@@ -767,6 +769,10 @@ window.selectBoard = selectBoard;
 window.pickRound = pickRound;
 window.deleteBoard = window.deleteBoard;
 
+// The home page's PLAY button names the board to preselect.
+const wantedBoard = Number(new URLSearchParams(location.search).get('board'));
+if (boards.some(x => x.id === wantedBoard)) selectedBoardId = wantedBoard;
+
 // Auto-select first board on page load so the spotlight + Start button populate.
 if (selectedBoardId) selectBoard(selectedBoardId);
 
@@ -815,7 +821,7 @@ document.getElementById('spotDupBtn').addEventListener('click', () => {
 
 async function deleteBoard(id) {
   if (!confirm('Delete this board? This cannot be undone.')) return;
-  const res = await fetch(`/api/boards/${id}`, { method: 'DELETE' });
+  const res = await fetch(`/api/boards/${id}`, { method: 'DELETE', headers: { 'content-type': 'application/json' } });
   if (res.ok) { location.reload(); }
   else { alert('Failed to delete board.'); }
 }
@@ -824,7 +830,7 @@ window.deleteBoard = deleteBoard;
 // ── Avatar (logout) ──────────────────────────────────────────────────────────
 document.getElementById('avatarBtn').addEventListener('click', async () => {
   if (!confirm('Log out?')) return;
-  await fetch('/api/auth/logout', { method: 'POST' });
+  await fetch('/api/auth/logout', { method: 'POST', headers: { 'content-type': 'application/json' } });
   location.href = '/';
 });
 
