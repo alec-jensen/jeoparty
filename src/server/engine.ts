@@ -7,6 +7,8 @@ import {
   ALL_INS, AVATAR_COLORS, AVATAR_FACES, BEST_STORY_BONUS, MAX_STARS, MIN_PLAYERS, MIN_STORIES,
   type Action, type Result, type ResultRow,
 } from '../shared/types.ts';
+import { cleanBoard } from '../shared/boardDoc.ts';
+import { addScore, fillTeams, pauseQuiz, quizAct, quizAdvance, quizRemove, quizTick, quizWake, sideOf, startQuiz } from './classic.ts';
 import { buildShow, shuffle, type Rng } from './planner.ts';
 import type { Act, Clue, Guess, Player, Room, Show, Stats } from './room.ts';
 
@@ -34,6 +36,8 @@ const FINAL_FLOOR = 500;
 export interface Ctx {
   now: number;
   rng: Rng;
+  /** Measured one-way network latency of the acting player. */
+  latencyMs?: number;
 }
 
 export const emptyStats = (): Stats => ({ correct: 0, guesses: 0, fooled: 0, faced: 0, blamed: 0, fastestMs: null, bestStreak: 0 });
@@ -378,6 +382,7 @@ function expire(room: Room, ctx: Ctx) {
 
 /** Move on early once nobody who is connected still has something to do. */
 function advanceIfReady(room: Room, ctx: Ctx) {
+  if (room.quiz) return quizAdvance(room, ctx);
   const show = room.show;
   if (!show || room.paused) return;
   const done: Record<string, unknown> | null =
@@ -390,9 +395,10 @@ function advanceIfReady(room: Room, ctx: Ctx) {
   if (room.players.every((p) => !p.online || p.id in done)) expire(room, ctx);
 }
 
-export const nextWake = (room: Room): number | null => (room.paused ? null : room.deadline);
+export const nextWake = (room: Room): number | null => (room.paused ? null : room.quiz ? quizWake(room) : room.deadline);
 
 export function tick(room: Room, ctx: Ctx): boolean {
+  if (room.quiz) return quizTick(room, ctx);
   if (!room.show || room.paused || room.deadline === null || ctx.now < room.deadline) return false;
   expire(room, ctx);
   return true;
@@ -405,14 +411,20 @@ export function addPlayer(room: Room, id: string, token: string, name: string, r
   const color = room.players.length % AVATAR_COLORS.length;
   let face = Math.floor(rng() * AVATAR_FACES.length);
   while (faces.has(face)) face = (face + 1) % AVATAR_FACES.length;
-  const player: Player = { id, token, name, color, face, score: 0, online: false, allIns: ALL_INS, streak: 0, stats: emptyStats() };
+  const player: Player = { id, token, name, color, face, score: 0, online: false, team: null, allIns: ALL_INS, streak: 0, stats: emptyStats() };
   room.players.push(player);
+  if (room.mode === 'classic' && room.settings.teams && room.players.length > 1) {
+    fillTeams(room);
+    // Latecomers share whatever their team already has.
+    player.score = room.players.find((p) => p !== player && p.team === player.team)?.score ?? 0;
+  }
   return player;
 }
 
 export function removePlayer(room: Room, playerId: string, ctx: Ctx) {
   room.players = room.players.filter((p) => p.id !== playerId);
   room.stories = room.stories.filter((s) => s.authorId !== playerId);
+  if (room.quiz) return quizRemove(room, playerId, ctx);
   const show = room.show;
   if (!show) return;
 
@@ -440,7 +452,14 @@ export function removePlayer(room: Room, playerId: string, ctx: Ctx) {
 
 // ── Actions ────────────────────────────────────────────────────────────────
 
-const HOST_ONLY = new Set<Action['type']>(['start', 'settings', 'categories', 'kick', 'revealNow', 'skip', 'pause', 'adjust', 'end', 'rematch']);
+const HOST_ONLY = new Set<Action['type']>([
+  'start', 'settings', 'categories', 'kick', 'revealNow', 'skip', 'pause', 'adjust', 'end', 'rematch',
+  'mode', 'board', 'setTeam', 'teamName', 'openBuzzers', 'judge', 'judgeFinal', 'revealFinal',
+]);
+/** Handled by classic mode while one of its games is running. */
+const QUIZ_ACTIONS = new Set<Action['type']>([
+  'pick', 'wager', 'buzz', 'openBuzzers', 'judge', 'finalAnswer', 'judgeFinal', 'revealFinal', 'revealNow', 'skip', 'next',
+]);
 
 /** Apply a player's action. Returns a message for the player if it was refused. */
 export function act(room: Room, playerId: string, action: Action, ctx: Ctx): string | null {
@@ -450,10 +469,15 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
   if (HOST_ONLY.has(action.type) && !isHost) return 'Only the host can do that.';
   if (room.paused && !['pause', 'end', 'kick', 'adjust', 'star'].includes(action.type)) return 'The game is paused.';
   const show = room.show;
+  if (room.quiz && QUIZ_ACTIONS.has(action.type)) return quizAct(room, playerId, action, ctx);
 
   switch (action.type) {
     case 'start': {
       if (room.phase !== 'lobby') return 'Already started.';
+      if (room.mode === 'classic') {
+        for (const p of room.players) Object.assign(p, { score: 0, streak: 0, stats: emptyStats() });
+        return startQuiz(room, ctx);
+      }
       if (room.players.length < MIN_PLAYERS) return `You need at least ${MIN_PLAYERS} players.`;
       if (room.stories.length < MIN_STORIES) return `You need at least ${MIN_STORIES} stories.`;
       if (new Set(room.stories.map((s) => s.authorId)).size < 2) return 'Stories from at least two people, please.';
@@ -468,6 +492,10 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
       if (s.minutes !== undefined && [20, 40, 60, 90].includes(s.minutes)) room.settings.minutes = s.minutes;
       if (s.pace && ['chill', 'normal', 'fast'].includes(s.pace)) room.settings.pace = s.pace;
       if (typeof s.doubles === 'boolean') room.settings.doubles = s.doubles;
+      if (s.teams !== undefined && [0, 2, 3, 4].includes(s.teams)) {
+        room.settings.teams = s.teams;
+        fillTeams(room);
+      }
       return null;
     }
     case 'categories': {
@@ -483,6 +511,29 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
       if (!next.length) return 'Keep at least one category.';
       room.categories = next;
       for (const s of room.stories) if (!next.some((c) => c.id === s.categoryId)) s.categoryId = next[0]!.id;
+      return null;
+    }
+    case 'mode': {
+      if (room.phase !== 'lobby') return 'The mode is locked once the game starts.';
+      if (action.mode !== 'classic' && action.mode !== 'receipts') return 'Unknown mode.';
+      room.mode = action.mode;
+      if (room.mode === 'classic') fillTeams(room);
+      return null;
+    }
+    case 'board': {
+      if (room.phase !== 'lobby') return 'The board is locked once the game starts.';
+      room.boardDoc = cleanBoard(action.board);
+      return null;
+    }
+    case 'setTeam': {
+      const target = find(room, action.playerId);
+      if (room.phase !== 'lobby' || !target || target.id === room.hostId) return null;
+      if (action.team >= 0 && action.team < room.settings.teams) target.team = Math.floor(action.team);
+      return null;
+    }
+    case 'teamName': {
+      const name = String(action.name ?? '').trim().slice(0, 24);
+      if (name && [0, 1, 2, 3].includes(action.team)) room.teamNames[action.team] = name;
       return null;
     }
     case 'profile': {
@@ -590,16 +641,18 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
       return null;
     }
     case 'pause': {
-      if (!show || room.phase === 'over') return null;
+      if ((!show && !room.quiz) || room.phase === 'over') return null;
       if (room.paused) {
         room.paused = false;
         if (room.pausedLeft !== null) {
           room.deadline = ctx.now + room.pausedLeft;
           // Shift the start too, so pausing doesn't eat the speed bonus.
-          if (room.phase === 'clue') show.openedAt = ctx.now - (room.duration - room.pausedLeft);
+          if (room.phase === 'clue' && show) show.openedAt = ctx.now - (room.duration - room.pausedLeft);
+          if (room.quiz?.active) room.quiz.active.openedAt = ctx.now - (room.duration - room.pausedLeft);
         }
         room.pausedLeft = null;
       } else {
+        pauseQuiz(room, ctx);
         room.paused = true;
         room.pausedLeft = room.deadline === null ? null : Math.max(0, room.deadline - ctx.now);
         room.deadline = null;
@@ -609,7 +662,10 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
     case 'adjust': {
       const target = find(room, action.playerId);
       const delta = Math.floor(Number(action.delta));
-      if (target && Number.isFinite(delta)) target.score += delta;
+      if (target && Number.isFinite(delta)) {
+        if (room.quiz) addScore(room, sideOf(room, target), delta);
+        else target.score += delta;
+      }
       return null;
     }
     case 'end': {
@@ -619,6 +675,7 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
     case 'rematch': {
       if (room.phase !== 'over') return null;
       room.show = null;
+      room.quiz = null;
       for (const p of room.players) p.score = 0;
       setPhase(room, 'lobby', ctx.now);
       return null;

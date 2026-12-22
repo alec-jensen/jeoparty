@@ -8,6 +8,8 @@ import { sfx } from './sound.ts';
 import { useScene } from './stage.tsx';
 import { Stories } from './Stories.tsx';
 import { Avatar, Wordmark } from './ui.tsx';
+import { BoardEditor, TeamSetup } from './Classic.tsx';
+import { playableBoard } from '../shared/boardDoc.ts';
 
 export const ACT_NAMES: Record<ActKind, string> = { board: '🎯 The Board', speed: '⚡ Speed Trial', match: '📌 The Pin-Up', final: '⚖️ The Verdict' };
 
@@ -23,7 +25,7 @@ function CopyButton({ text, label, cta }: { text: string; label: string; cta?: b
 function Invite({ view }: { view: View }) {
   const link = `${location.origin}/p/${view.code}`;
   async function share() {
-    if (navigator.share) await navigator.share({ title: 'Receipts', text: 'Add your stories, then we play.', url: link }).catch(() => {});
+    if (navigator.share) await navigator.share({ title: 'Jeoparty', text: 'Join my game!', url: link }).catch(() => {});
     else await copyText(link);
   }
   return (
@@ -43,13 +45,15 @@ function Invite({ view }: { view: View }) {
 function Cast({ view, room }: { view: View; room: Room }) {
   return (
     <section class="panel">
-      <h3>The suspects <small class="muted">{view.players.length}/{MAX_PLAYERS} · {view.storyTotal} stories filed</small></h3>
+      <h3>{view.mode === 'classic' ? 'Players' : 'The suspects'} <small class="muted">{view.players.length}/{MAX_PLAYERS}{view.mode === 'receipts' && ` · ${view.storyTotal} stories filed`}</small></h3>
       <ul class="cast">
         {view.players.map((p) => (
           <li key={p.id} class={p.online ? '' : 'offline'}>
             <Avatar player={p} size={48} />
             <b>{p.name}</b>
-            <small class={p.storyCount ? 'good' : 'muted'}>{p.storyCount ? `${p.storyCount} filed` : 'nothing yet'}</small>
+            {view.mode === 'receipts'
+              ? <small class={p.storyCount ? 'good' : 'muted'}>{p.storyCount ? `${p.storyCount} filed` : 'nothing yet'}</small>
+              : <small class="muted">{p.isHost ? 'quizmaster' : 'contestant'}</small>}
             {p.id === view.me?.id && <span class="you">YOU</span>}
             {view.me?.isHost && p.id !== view.me.id && (
               <button class="remove" aria-label={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}? Their stories go too.`) && room.send({ type: 'kick', playerId: p.id })}>✕</button>
@@ -156,16 +160,33 @@ function HostSetup({ view, room }: { view: View; room: Room }) {
 export function Lobby({ view, room, token }: { view: View; room: Room; token: string }) {
   useScene({ kind: 'ambient', mood: 'lobby' });
   const host = view.me!.isHost;
-  const enough = view.players.length >= MIN_PLAYERS && view.storyTotal >= MIN_STORIES;
+  const classic = view.mode === 'classic';
+  const enough = classic
+    ? view.players.length >= Math.max(2, view.settings.teams + 1) && !!view.editor && playableBoard(view.editor).rounds.length > 0
+    : view.players.length >= MIN_PLAYERS && view.storyTotal >= MIN_STORIES;
   const personal = `${location.origin}/p/${view.code}#key=${token}`;
 
   return (
     <div class="stack">
       <Wordmark />
+      {host ? (
+        <div class="segmented modes" role="group" aria-label="Game mode">
+          <button class={classic ? 'on' : ''} aria-pressed={classic} onClick={() => room.send({ type: 'mode', mode: 'classic' })}>🎯 Classic</button>
+          <button class={classic ? '' : 'on'} aria-pressed={!classic} onClick={() => room.send({ type: 'mode', mode: 'receipts' })}>🧾 Receipts</button>
+        </div>
+      ) : <div class="eyebrow center">{classic ? 'Classic Jeoparty' : 'Receipts mode'}</div>}
       <Invite view={view} />
-      <Stories view={view} room={room} token={token} />
+      {!classic && <Stories view={view} room={room} token={token} />}
+      {classic && host && <BoardEditor view={view} room={room} />}
+      {classic && host && <TeamSetup view={view} room={room} />}
       <Cast view={view} room={room} />
-      {host && <HostSetup view={view} room={room} />}
+      {!classic && host && <HostSetup view={view} room={room} />}
+      {classic && host && (
+        <label class="panel check">
+          <input type="checkbox" checked={view.settings.doubles} onChange={(e) => room.send({ type: 'settings', settings: { doubles: e.currentTarget.checked } })} />
+          Daily Doubles
+        </label>
+      )}
       <Look view={view} room={room} />
       <details class="panel">
         <summary>📱 Switch devices</summary>
@@ -174,10 +195,11 @@ export function Lobby({ view, room, token }: { view: View; room: Room; token: st
       </details>
       {host ? (
         <button class="cta huge" disabled={!enough} onClick={() => room.send({ type: 'start' })}>
-          {enough ? '▶ Start the show' : `Need ${MIN_PLAYERS} players and ${MIN_STORIES} stories`}
+          {enough ? '▶ Start the show'
+            : classic ? `Need ${Math.max(1, view.settings.teams)} contestant${view.settings.teams > 1 ? 's' : ''} and a clue` : `Need ${MIN_PLAYERS} players and ${MIN_STORIES} stories`}
         </button>
       ) : (
-        <p class="center muted">Add stories any time. The host starts the show when everyone's ready.</p>
+        <p class="center muted">{classic ? 'Hang tight. The host starts the game when the board is ready.' : 'Add stories any time. The host starts the show when everyone’s ready.'}</p>
       )}
     </div>
   );

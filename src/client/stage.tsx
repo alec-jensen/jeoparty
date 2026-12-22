@@ -3,10 +3,15 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 
 export type Mood = 'lobby' | 'board' | 'speed' | 'match' | 'tense' | 'reveal' | 'win';
 export interface TokenSpec { name: string; color: number; face: number }
+export interface BoardColumn { title: string; tiles: { id: string; value: number; used: boolean }[] }
+/** Screen rectangle in CSS pixels: left, top, width, height. */
+export type Rect = [number, number, number, number];
 export type Scene3D =
-  | { kind: 'ambient'; mood: Mood }
+  | { kind: 'ambient'; mood: Mood; picked?: string }
+  | { kind: 'board'; mood: Mood; columns: BoardColumn[]; rect: Rect }
   | { kind: 'title'; mood: Mood; title: string; y?: number; size?: number }
   | { kind: 'ring'; mood: Mood; title?: string; players: TokenSpec[] }
+  | { kind: 'hero'; mood: Mood; player: TokenSpec }
   | { kind: 'podium'; mood: Mood; players: TokenSpec[] };
 
 export interface StageApi {

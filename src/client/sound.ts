@@ -118,6 +118,7 @@ export const sfx = {
   applause: () => { for (let i = 0; i < 110; i++) noise(Math.random() * 2.2, 0.05, { freq: 900 + Math.random() * 2200, q: 1.5, vol: 0.05 + Math.random() * 0.07, wet: true }); },
   tick: (urgent = false) => tone(urgent ? 1500 : 1100, 0, 0.05, { type: 'sine', vol: urgent ? 0.16 : 0.08 }),
   heartbeat: () => { tone(70, 0, 0.18, { type: 'sine', vol: 0.45, to: 45 }); tone(62, 0.2, 0.2, { type: 'sine', vol: 0.3, to: 40 }); },
+  buzz: () => { tone(196, 0, 0.45, { type: 'sawtooth', vol: 0.16, wet: true }); tone(392, 0, 0.45, { type: 'square', vol: 0.08 }); },
   airhorn: () => [0, 0.22, 0.44].forEach((at, i) => [349, 440, 523].forEach((f) => tone(f, at, i === 2 ? 0.7 : 0.17, { type: 'sawtooth', vol: 0.07, wet: true }))),
   act: () => {
     sfx.whoosh();
@@ -190,7 +191,7 @@ export function useCues(view: View | null, big: boolean) {
       players: view.players.length,
       answered: view.clue?.answeredIds.length ?? view.wager?.doneIds.length ?? view.vote?.doneIds.length ?? view.match?.doneIds.length ?? 0,
       act: view.act?.number ?? 0,
-      key: `${view.phase}:${view.clue?.id ?? ''}:${view.act?.number ?? ''}`,
+      key: `${view.phase}:${view.clue?.id ?? view.quiz?.clue?.id ?? ''}:${view.act?.number ?? ''}:${view.quiz?.buzzerOpen ?? ''}`,
     };
     const before = last.current;
     last.current = now;
@@ -206,6 +207,15 @@ export function useCues(view: View | null, big: boolean) {
       case 'clue': if (big) view.clue?.special ? sfx.airhorn() : sfx.print(); else sfx.flip(); break;
       case 'match': case 'wager': if (big) sfx.whoosh(); break;
       case 'vote': if (big) sfx.applause(); break;
+      case 'q_board': if (big) sfx.deal(6); else if (view.quiz!.myPick) sfx.yourTurn(); break;
+      case 'q_clue': if (view.quiz!.buzzerOpen) sfx.yourTurn(); else if (big) sfx.print(); break;
+      case 'q_wager': if (big) { sfx.airhorn(); stage.burst('coins'); } break;
+      case 'q_judging': if (big) { sfx.buzz(); stage.shake(); } break;
+      case 'q_reveal': case 'q_final_reveal':
+        if (big) view.quiz!.outcome.some((r) => r.correct) ? (sfx.correct(), sfx.applause()) : sfx.wrong();
+        if (view.quiz!.outcome.some((r) => r.correct)) stage.burst('confetti');
+        break;
+      case 'q_break': case 'q_final_wager': if (big) sfx.act(); break;
       case 'over': if (big) { sfx.fanfare(); sfx.applause(); } stage.burst('confetti'); setTimeout(() => stage.burst('coins'), 1800); break;
     }
   });

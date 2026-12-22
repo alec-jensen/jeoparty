@@ -1,6 +1,7 @@
 // What each person is allowed to see. This file is the secrecy boundary:
 // authorship and other people's stories never leave the server early.
 import type { ActKind, ActView, Award, RecapItem, View } from '../shared/types.ts';
+import { quizView } from './classic.ts';
 import { bestStory, clueValue, currentAct, finalMax } from './engine.ts';
 import { preview } from './planner.ts';
 import type { Player, Room, Show } from './room.ts';
@@ -29,11 +30,12 @@ export function awards(room: Room): Award[] {
   };
   const slickest = Math.max(0, ...room.players.map((p) => (p.stats.faced ? p.stats.fooled / p.stats.faced : 0)));
 
-  give('🕵️', 'The Detective', 'Saw right through everyone', (p) => p.stats.correct || null, (p) => `${p.stats.correct} correct`);
+  const classic = room.mode === 'classic';
+  give(classic ? '🧠' : '🕵️', classic ? 'The Brain' : 'The Detective', classic ? 'Most right answers' : 'Saw right through everyone', (p) => p.stats.correct || null, (p) => `${p.stats.correct} correct`);
   give('🎭', 'Master of Disguise', 'Nobody suspected a thing', (p) => (p.stats.fooled ? p.stats.fooled / p.stats.faced : null), (p) => `fooled ${pct(p.stats.fooled, p.stats.faced)}`);
   give('📖', 'Open Book', 'Could not be more obvious', (p) => (p.stats.faced && p.stats.fooled / p.stats.faced < slickest ? 1 - p.stats.fooled / p.stats.faced : null), (p) => `caught ${pct(p.stats.faced - p.stats.fooled, p.stats.faced)}`);
   give('🚨', 'Usual Suspect', 'Blamed for things they never did', (p) => p.stats.blamed || null, (p) => `wrongly accused ×${p.stats.blamed}`);
-  give('⚡', 'Quick Draw', 'Fastest correct accusation', (p) => (p.stats.fastestMs === null ? null : -p.stats.fastestMs), (p) => `${(p.stats.fastestMs! / 1000).toFixed(1)}s`);
+  give('⚡', 'Quick Draw', classic ? 'Fastest on the buzzer' : 'Fastest correct accusation', (p) => (p.stats.fastestMs === null ? null : -p.stats.fastestMs), (p) => `${(p.stats.fastestMs! / 1000).toFixed(1)}s`);
   give('🔥', 'Hot Streak', 'Could not miss', (p) => (p.stats.bestStreak >= 3 ? p.stats.bestStreak : null), (p) => `${p.stats.bestStreak} in a row`);
   return out;
 }
@@ -55,6 +57,10 @@ export function viewFor(room: Room, viewerId: string | null, now: number): View 
   const view: View = {
     serverNow: now,
     code: room.code,
+    mode: room.mode,
+    teamNames: room.teamNames,
+    editor: phase === 'lobby' && me?.id === room.hostId ? room.boardDoc : null,
+    quiz: quizView(room, me),
     phase,
     paused: room.paused,
     deadline: room.deadline,
@@ -64,6 +70,7 @@ export function viewFor(room: Room, viewerId: string | null, now: number): View 
     players: room.players.map((p) => ({
       id: p.id, name: p.name, color: p.color, face: p.face, score: p.score, streak: p.streak, online: p.online,
       isHost: p.id === room.hostId,
+      team: p.team,
       storyCount: room.stories.filter((s) => s.authorId === p.id).length,
     })),
     me: me ? { id: me.id, isHost: me.id === room.hostId, allIns: me.allIns, stories: room.stories.filter((s) => s.authorId === me.id) } : null,
@@ -72,7 +79,10 @@ export function viewFor(room: Room, viewerId: string | null, now: number): View 
     act: null, board: null, pickerId: show?.pickerId ?? null, clue: null, result: null, rapsheet: null,
     match: null, matchReveal: null, wager: null, vote: null, awards: null, recap: null, bestStory: null,
   };
-  if (!show) return view;
+  if (!show) {
+    if (room.quiz && phase === 'over') view.awards = awards(room);
+    return view;
+  }
 
   if (act && phase !== 'over' && phase !== 'vote') {
     view.act = { kind: act.kind, number: show.act + 1, of: show.acts.length, ...ACTS[act.kind] } satisfies ActView;

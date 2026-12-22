@@ -1,13 +1,39 @@
-# Receipts
+# Jeoparty
 
-*The semester show.* A party game for 3 to 20 friends. Send one link, everyone secretly files
-things that happened to them, then play it out as a game show and work out who did what.
+A trivia game show for your living room. One person opens a game, everyone joins from their
+phone, and a TV (or a shared tab) shows the set: a 3D board, haze, spotlights and all.
 
-(The repository is still called `jeoparty`. This is the game it grew into.)
+Two modes, switchable in the lobby:
 
-## Play
+| Mode | What it is | Players |
+|---|---|---|
+| 🎯 **Classic** | Write a board, host it as quizmaster, everyone else buzzes in | 1 quizmaster + up to 19 |
+| 🧾 **Receipts** | Friends secretly file things that happened to them, then work out who did what | 3 to 20 |
 
-1. **Start a show** and send the invite link to your friends.
+## Classic
+
+1. **Write a board** in the lobby: up to two rounds of six categories with six clues each, any
+   values, Daily Doubles wherever you like, and a Final Jeoparty. Or paste one as text:
+
+   ```
+   # Science
+   200 | This planet has the most moons | Saturn
+   *400 | A daily double | The answer
+   === (second round)
+   # FINAL: Geography
+   The only continent with no active volcano | Australia
+   ```
+
+   Boards can be saved in your browser for next time.
+2. **Choose solo or 2 to 4 teams.** Teams are balanced automatically; rename them or move
+   people around.
+3. **Host it.** Read the clue, open the buzzers, mark the answer right or wrong. Buzzing early
+   costs a split-second lockout, and buzzes are adjusted for network delay. A wrong answer
+   loses the value and locks that player (or team) out while the others get a go.
+
+## Receipts
+
+1. **Start a game** in Receipts mode and send the invite link to your friends.
 2. **Collect stories** for as long as you like, with optional photos. A prompt deck helps
    people who think nothing happened to them. Nobody can read anyone else's in the app, the
    host included. Each person can star three they most want to air.
@@ -89,7 +115,8 @@ npm run check
 
 | Path | What's there |
 |---|---|
-| `src/server/engine.ts` | All game rules |
+| `src/server/engine.ts` | Lobby, shared controls and Receipts rules |
+| `src/server/classic.ts` | Classic mode rules |
 | `src/server/planner.ts` | Which stories air, and in which act |
 | `src/server/view.ts` | What each person is allowed to see |
 | `src/server/app.ts` | HTTP, uploads, WebSockets |
@@ -101,7 +128,18 @@ refreshing or losing signal never loses your place.
 
 ## Coming from the old version
 
-This is a rewrite. Accounts, MariaDB, team mode and the write-your-own trivia board are gone.
+Accounts, MariaDB and team name voting are gone. Boards are saved in the browser instead of on
+an account, and the host names the teams. To bring old boards across:
+
+```bash
+npm install --no-save mysql2
+```
+
+```bash
+DATABASE_URL=mysql://user:pass@localhost:3306/jeoparty node scripts/export-old-boards.mjs
+```
+
+Then paste each file into **Saved boards and import**.
 
 ## Credits
 

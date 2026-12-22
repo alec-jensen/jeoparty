@@ -8,7 +8,11 @@ import { FontLoader, type Font } from 'three/examples/jsm/loaders/FontLoader.js'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { createBoard, type Board3D } from './board3d.ts';
+import { BEAM, floorShader, gradeShader, hazeComposite, hazeMaterial, noiseTexture, skyMaterial } from './shaders.ts';
 import { AVATAR_COLORS, AVATAR_FACES } from '../shared/types.ts';
 import type { Scene3D, StageApi } from './stage.tsx';
 
@@ -120,7 +124,9 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b0714);
+  const noise = noiseTexture();
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(70, 32, 20), skyMaterial(noise));
+  scene.add(sky);
   scene.fog = new THREE.FogExp2(0x0b0714, 0.028);
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -145,14 +151,25 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
   scene.add(rimA, rimB);
 
   // ── The set: glossy floor, neon rings, light bars ────────────────────────
-  const floor = new THREE.Mesh(
-    new THREE.CircleGeometry(22, 72),
-    new THREE.MeshStandardMaterial({ color: 0x120a24, metalness: 0.85, roughness: 0.28 }),
-  );
+  const floorGeometry = new THREE.PlaneGeometry(70, 70);
+  let floor: THREE.Mesh;
+  if (high) {
+    floor = new Reflector(floorGeometry, {
+      shader: floorShader, clipBias: 0.003, multisample: 2,
+      textureWidth: Math.round(innerWidth * 0.6), textureHeight: Math.round(innerHeight * 0.6),
+    });
+  } else {
+    floor = new THREE.Mesh(floorGeometry, new THREE.ShaderMaterial({ ...floorShader, uniforms: THREE.UniformsUtils.clone(floorShader.uniforms) }));
+    const u = (floor.material as THREE.ShaderMaterial).uniforms;
+    u.mirror!.value = 0;
+    // No reflection here, but the shader still declares these.
+    u.textureMatrix!.value = new THREE.Matrix4();
+    u.color!.value = new THREE.Color();
+  }
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -2.6;
-  floor.receiveShadow = true;
   scene.add(floor);
+  const floorUniforms = (floor.material as THREE.ShaderMaterial).uniforms;
 
   const neon = (color: number) => new THREE.MeshStandardMaterial({ color: 0x000000, emissive: color, emissiveIntensity: 1.7 });
   const neonA = neon(MOODS.lobby[0]);
@@ -174,8 +191,10 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
     scene.add(bar);
   }
 
-  // Volumetric-looking spotlight beams.
-  const beamMaterial = (color: number) =>
+  // Spotlight beams. The big screen marches them through smoke in their own
+  // half-resolution buffer; phones draw a cheap glowing cone.
+  const haze = new THREE.Scene();
+  const coneMaterial = (color: number) =>
     new THREE.ShaderMaterial({
       uniforms: { color: { value: new THREE.Color(color) } },
       vertexShader: `varying float h; varying vec3 n; varying vec3 v;
@@ -184,14 +203,15 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
         void main(){ float edge = pow(abs(dot(n,v)), 2.0); gl_FragColor = vec4(color, edge * h * h * 0.2); }`,
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
     });
-  const beams = [-7, -2.5, 2.5, 7].map((x, i) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(x, 9, -5);
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(2, 13, 32, 1, true), beamMaterial(i % 2 ? MOODS.lobby[1] : MOODS.lobby[0]));
-    cone.position.y = -6.5;
-    pivot.add(cone);
-    scene.add(pivot);
-    return pivot;
+  const coneGeometry = new THREE.ConeGeometry(BEAM.radius, BEAM.height, 40, 1, true).translate(0, -BEAM.height / 2, 0);
+  const lamps: [number, number][] = high ? [[-10, -4], [-5.5, -6], [-1.8, -8], [1.8, -8], [5.5, -6], [10, -4]] : [[-7, -5], [-2.5, -5], [2.5, -5], [7, -5]];
+  const beams = lamps.map(([x, z], i) => {
+    const color = i % 2 ? MOODS.lobby[1] : MOODS.lobby[0];
+    const material = high ? hazeMaterial(noise, color) : coneMaterial(color);
+    const beam = new THREE.Mesh(coneGeometry, material);
+    beam.position.set(x, 9.5, z);
+    (high ? haze : scene).add(beam);
+    return beam;
   });
 
   // ── Atmosphere and floating props ────────────────────────────────────────
@@ -324,6 +344,23 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
 
   interface Animated { object: THREE.Object3D; update: (t: number, age: number) => void }
   let animated: Animated[] = [];
+  let board: Board3D | null = null;
+  let leaving: { board: Board3D; picked?: string } | null = null;
+  const seenUsed = new Set<string>();
+
+  /** Stands the board exactly over the space the page has reserved for it. */
+  function placeBoard(columns: Extract<Scene3D, { kind: 'board' }>['columns'], [x, y, w, h]: [number, number, number, number]) {
+    const eye = new THREE.PerspectiveCamera(camera.fov, camera.aspect, 0.1, 100);
+    eye.position.set(0, 2.2, 14);
+    eye.lookAt(look);
+    eye.updateMatrixWorld();
+    const distance = 12;
+    const unit = (2 * Math.tan((eye.fov * Math.PI) / 360) * distance) / innerHeight;
+    const made = createBoard(columns, w * unit * 0.97, h * unit * 0.95, seenUsed);
+    made.group.position.set((x + w / 2 - innerWidth / 2) * unit, -(y + h / 2 - innerHeight / 2) * unit, -distance).applyMatrix4(eye.matrixWorld);
+    made.group.quaternion.copy(eye.quaternion);
+    return made;
+  }
 
   function viewSize(z: number) {
     const height = 2 * Math.tan((camera.fov * Math.PI) / 360) * (14 - z);
@@ -389,6 +426,7 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
   }
 
   function buildFront() {
+    board = null;
     dispose(front);
     front = new THREE.Group();
     scene.add(front);
@@ -397,7 +435,11 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
     const s = current;
     const view = viewSize(0);
 
-    if (s.kind === 'title') {
+    if (s.kind === 'board') {
+      board = placeBoard(s.columns, s.rect);
+      front.add(board.group);
+      animated.push({ object: board.group, update: (t) => board?.update(t, ageOf('board')) });
+    } else if (s.kind === 'title') {
       front.add(title(s.title, s.y ?? 2.4, view.height * (s.size ?? 0.3)));
     } else if (s.kind === 'ring') {
       if (s.title) front.add(title(s.title, 4.6, view.height * 0.17));
@@ -418,6 +460,19 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
             t.spinner.rotation.y = Math.sin(time * 1.3 + i * 0.7) * 0.45;
           },
         });
+      });
+    } else if (s.kind === 'hero') {
+      // Whoever buzzed in, front and centre above the clue.
+      const t = token(s.player, 1.15);
+      front.add(t.group);
+      animated.push({
+        object: t.group,
+        update: (time) => {
+          const k = easeOutBack(clamp01(ageOf(`hero:${s.player.name}`) * 2.2));
+          t.group.position.set(0, 4.3 + Math.sin(time * 2) * 0.12, 0);
+          t.group.scale.setScalar(k || 0.001);
+          t.spinner.rotation.y = (1 - k) * 9 + Math.sin(time * 1.5) * 0.4;
+        },
       });
     } else if (s.kind === 'podium') {
       const spots = [
@@ -456,14 +511,30 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
   }
 
   function setScene(next: Scene3D) {
+    if (board && next.kind !== 'board') {
+      // Let the old board play itself off while the next thing arrives.
+      if (leaving) dispose(leaving.board.group);
+      leaving = { board, picked: next.kind === 'ambient' ? next.picked : undefined };
+      scene.attach(board.group);
+      board = null;
+    }
     if (next.kind !== current.kind || ('title' in next && 'title' in current && next.title !== current.title)) born.clear();
     current = next;
     const [a, b] = MOODS[next.mood];
+    for (const u of [floorUniforms, (sky.material as THREE.ShaderMaterial).uniforms]) {
+      u.colorA!.value.set(a);
+      u.colorB!.value.set(b);
+    }
     rimA.color.set(a);
     rimB.color.set(b);
     neonA.emissive.set(a);
     neonB.emissive.set(b);
-    beams.forEach((p, i) => ((p.children[0] as THREE.Mesh).material as THREE.ShaderMaterial).uniforms.color!.value.set(i % 2 ? b : a));
+    beams.forEach((beam, i) => {
+      const u = (beam.material as THREE.ShaderMaterial).uniforms;
+      u.color!.value.set(i % 2 ? b : a);
+      // Keep the smoke from washing out the board.
+      if (u.strength) u.strength.value = next.kind === 'board' ? 0.55 : 1;
+    });
     const { mood: _mood, ...shape } = next;
     const key = JSON.stringify(shape);
     if (key === frontKey) return;
@@ -473,12 +544,19 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
 
   // ── Loop ─────────────────────────────────────────────────────────────────
   let composer: EffectComposer | null = null;
+  let grade: ShaderPass | null = null;
+  let composite: ShaderPass | null = null;
+  const hazeTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   if (high) {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     composer = new EffectComposer(renderer, target);
     composer.addPass(new RenderPass(scene, camera));
-    composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.4, 0.93));
+    composite = new ShaderPass(hazeComposite);
+    composer.addPass(composite);
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.34, 0.42, 0.96));
     composer.addPass(new OutputPass());
+    grade = new ShaderPass(gradeShader);
+    composer.addPass(grade);
   }
 
   const pointer = { x: 0, y: 0 };
@@ -493,6 +571,13 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
     const h = innerHeight;
     renderer.setSize(w, h, false);
     composer?.setSize(w, h);
+    if (composite) {
+      const hw = Math.max(1, Math.round((w * renderer.getPixelRatio()) / 2));
+      const hh = Math.max(1, Math.round((h * renderer.getPixelRatio()) / 2));
+      hazeTarget.setSize(hw, hh);
+      composite.uniforms.tHaze!.value = hazeTarget.texture;
+      composite.uniforms.texel!.value.set(1 / hw, 1 / hh);
+    }
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     buildFront();
@@ -506,6 +591,25 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
   });
 
   let shake = 0;
+  let punch = 0;
+  // Step the quality down on machines that can't hold the frame rate.
+  const adapt = (() => { try { return localStorage.getItem('rc:quality') !== 'max'; } catch { return true; } })();
+  let slow = 0;
+  let level = 0;
+  function keepSmooth(frameSeconds: number) {
+    if (level > 1 || document.hidden || frameSeconds > 1) return;
+    slow = Math.max(0, slow + (frameSeconds > 1 / 32 ? frameSeconds : -frameSeconds));
+    if (slow < 3) return;
+    slow = 0;
+    if (++level === 1) {
+      renderer.setPixelRatio(1);
+      composer?.setPixelRatio(1);
+      resize();
+    } else {
+      floorUniforms.mirror!.value = 0;
+      floor.onBeforeRender = () => {};
+    }
+  }
   let last = performance.now();
   let frame = 0;
   let raf = 0;
@@ -513,8 +617,10 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
     raf = requestAnimationFrame(loop);
     // Phones run at half rate to save battery.
     if (!high && ++frame % 2) return;
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const raw = (now - last) / 1000;
+    const dt = Math.min(0.05, raw);
     last = now;
+    if (high && adapt) keepSmooth(raw);
     const t = still ? 0 : now / 1000;
     const age = still ? 100 : now / 1000 - built;
 
@@ -531,18 +637,41 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
       bar.scale.y = 2.5 + Math.sin(t * 1.4 + i * 0.55) * 1.4;
       bar.position.y = -2.6 + bar.scale.y / 2;
     });
-    beams.forEach((b, i) => (b.rotation.z = Math.sin(t * 0.45 + i * 1.7) * 0.45));
+    beams.forEach((beam, i) => {
+      beam.rotation.z = Math.sin(t * 0.45 + i * 1.7) * 0.42;
+      beam.rotation.x = Math.sin(t * 0.31 + i) * 0.16 - 0.08;
+      const u = (beam.material as THREE.ShaderMaterial).uniforms;
+      if (u.time) u.time.value = t;
+    });
+    floorUniforms.time!.value = t;
+    (sky.material as THREE.ShaderMaterial).uniforms.time!.value = t;
     dust.rotation.y = Math.sin(t * 0.05) * 0.25;
     for (const a of animated) a.update(t, age);
     confetti.step(dt);
     coins.step(dt);
+    if (leaving && !leaving.board.leave(Math.min(raw, 0.25), leaving.picked, camera)) {
+      dispose(leaving.board.group);
+      leaving = null;
+    }
 
     shake *= 1 - 5 * dt;
-    camera.position.x += (pointer.x * 1.6 + Math.sin(t * 0.17) * 0.35 - camera.position.x) * 0.04;
-    camera.position.y += (2.2 - pointer.y * 1 - camera.position.y) * 0.04;
+    // Hold steadier in front of the board, which has to stay inside its frame.
+    const sway = current.kind === 'board' ? 0.18 : 1;
+    camera.position.x += ((pointer.x * 1.6 + Math.sin(t * 0.17) * 0.35) * sway - camera.position.x) * 0.04;
+    camera.position.y += (2.2 - pointer.y * sway - camera.position.y) * 0.04;
     camera.position.x += (Math.random() - 0.5) * shake;
     camera.position.y += (Math.random() - 0.5) * shake;
     camera.lookAt(look);
+    if (grade) {
+      punch *= Math.exp(-4 * dt);
+      grade.uniforms.time!.value = t;
+      grade.uniforms.punch!.value = punch;
+      renderer.setRenderTarget(hazeTarget);
+      renderer.setClearColor(0x000000, 1);
+      renderer.clear();
+      renderer.render(haze, camera);
+      renderer.setRenderTarget(null);
+    }
     if (composer) composer.render();
     else renderer.render(scene, camera);
   };
@@ -551,12 +680,21 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean): StageApi 
   return {
     set: setScene,
     burst: (kind) => (kind === 'coins' ? coins.fire(1) : confetti.fire(1)),
-    shake: () => (shake = still ? 0 : 0.7),
+    shake: () => {
+      if (still) return;
+      shake = 0.7;
+      punch = 1;
+    },
     destroy() {
       cancelAnimationFrame(raf);
       removeEventListener('resize', resize);
       removeEventListener('pointermove', onPointer);
       dispose(scene);
+      dispose(haze);
+      (floor as Partial<Reflector>).getRenderTarget?.().dispose();
+      hazeTarget.dispose();
+      noise.dispose();
+      composer?.dispose();
       renderer.dispose();
     },
   };

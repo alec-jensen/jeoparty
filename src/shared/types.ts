@@ -1,3 +1,8 @@
+import type { BoardDoc } from './boardDoc.ts';
+
+/** Classic trivia with a quizmaster, or guessing who your friends' stories belong to. */
+export type Mode = 'classic' | 'receipts';
+
 export type ActKind = 'board' | 'speed' | 'match' | 'final';
 
 export type Phase =
@@ -11,7 +16,18 @@ export type Phase =
   | 'match_reveal'
   | 'wager'        // bet on the final before seeing it
   | 'vote'         // story of the night
-  | 'over';
+  | 'over'
+  // Classic mode
+  | 'q_board'
+  | 'q_wager'      // Daily Double
+  | 'q_clue'       // read aloud, then buzzers open
+  | 'q_judging'
+  | 'q_reveal'
+  | 'q_break'
+  | 'q_final_wager'
+  | 'q_final_clue'
+  | 'q_final_judging'
+  | 'q_final_reveal';
 
 export type Minutes = 20 | 40 | 60 | 90;
 export type Pace = 'chill' | 'normal' | 'fast';
@@ -20,6 +36,8 @@ export interface Settings {
   minutes: Minutes;
   pace: Pace;
   doubles: boolean;
+  /** Classic mode: 0 for everyone on their own. */
+  teams: 0 | 2 | 3 | 4;
 }
 
 export interface Category {
@@ -48,6 +66,7 @@ export interface PublicPlayer {
   online: boolean;
   isHost: boolean;
   storyCount: number;
+  team: number | null;
 }
 
 export interface PlanPreview {
@@ -152,9 +171,47 @@ export interface RecapItem {
   votes: number;
 }
 
+export interface QuizOutcome {
+  playerId: string;
+  correct: boolean;
+  delta: number;
+  answer?: string;
+}
+
+export interface QuizView {
+  round: number;
+  rounds: number;
+  hasFinal: boolean;
+  board: BoardView['columns'] | null;
+  pickerId: string | null;
+  myPick: boolean;
+  clue: { id: string; category: string; value: number; daily: boolean; text: string; answer: string | null } | null;
+  lastClueId: string | null;
+  buzzerOpen: boolean;
+  buzzWinnerId: string | null;
+  lockedOut: boolean;
+  lockedOutIds: string[];
+  wagerPlayerId: string | null;
+  wagerMax: number;
+  outcome: QuizOutcome[];
+  final: {
+    category: string;
+    playing: boolean;
+    doneIds: string[];
+    myWager: number | null;
+    myAnswer: string | null;
+    judging: { side: string; playerId: string; answer: string; wager: number; correct: boolean | null }[] | null;
+  } | null;
+}
+
 export interface View {
   serverNow: number;
   code: string;
+  mode: Mode;
+  teamNames: string[];
+  /** The host's editable board, in the lobby only. */
+  editor: BoardDoc | null;
+  quiz: QuizView | null;
   phase: Phase;
   paused: boolean;
   deadline: number | null;
@@ -201,7 +258,17 @@ export type Action =
   | { type: 'pause' }
   | { type: 'adjust'; playerId: string; delta: number }
   | { type: 'end' }
-  | { type: 'rematch' };
+  | { type: 'rematch' }
+  | { type: 'mode'; mode: Mode }
+  | { type: 'board'; board: BoardDoc }
+  | { type: 'setTeam'; playerId: string; team: number }
+  | { type: 'teamName'; team: number; name: string }
+  | { type: 'buzz' }
+  | { type: 'openBuzzers' }
+  | { type: 'judge'; correct: boolean }
+  | { type: 'finalAnswer'; text: string }
+  | { type: 'judgeFinal'; side: string; correct: boolean }
+  | { type: 'revealFinal' };
 
 export type ServerMessage =
   | { type: 'state'; view: View }

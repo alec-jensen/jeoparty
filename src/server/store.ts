@@ -2,6 +2,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { sampleBoard } from '../shared/boardDoc.ts';
 import { ROOM_VERSION, type Room } from './room.ts';
 
 const ROOM_TTL_MS = 120 * 24 * 60 * 60 * 1000; // a semester
@@ -24,7 +25,16 @@ export class Store {
       try {
         const room = JSON.parse(readFileSync(join(this.roomDir, file), 'utf8')) as Room;
         if (room.version !== ROOM_VERSION) continue;
-        for (const p of room.players) p.online = false;
+        for (const p of room.players) {
+          p.online = false;
+          p.team ??= null;
+        }
+        // Rooms saved before classic mode came back.
+        room.mode ??= 'receipts';
+        room.boardDoc ??= sampleBoard();
+        room.teamNames ??= ['Pink', 'Blue', 'Lime', 'Gold'];
+        room.quiz ??= null;
+        room.settings.teams ??= 0;
         this.rooms.set(room.code, room);
       } catch (err) {
         console.error(`Skipping unreadable room file ${file}:`, err);

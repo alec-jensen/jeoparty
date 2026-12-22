@@ -3,6 +3,7 @@ import { act, addPlayer, presence, removePlayer, tick, type Ctx } from '../src/s
 import { preview, selectStories } from '../src/server/planner.ts';
 import { viewFor } from '../src/server/view.ts';
 import type { Room } from '../src/server/room.ts';
+import { sampleBoard } from '../src/shared/boardDoc.ts';
 import { DEFAULT_CATEGORIES } from '../src/shared/prompts.ts';
 import type { Action, Minutes, Story } from '../src/shared/types.ts';
 
@@ -14,7 +15,8 @@ const ctx = (): Ctx => ({ now: clock, rng });
 function makeRoom(players: number, perPlayer: number, minutes: Minutes = 40): Room {
   const room: Room = {
     version: 3, code: 'ABCDE', hostId: 'p0', createdAt: 0, touchedAt: 0, phase: 'lobby', deadline: null, duration: 0,
-    paused: false, pausedLeft: null, settings: { minutes, pace: 'normal', doubles: true },
+    paused: false, pausedLeft: null, settings: { minutes, pace: 'normal', doubles: true, teams: 0 },
+    mode: 'receipts', boardDoc: sampleBoard(), teamNames: ['A', 'B', 'C', 'D'], quiz: null,
     categories: DEFAULT_CATEGORIES.map(({ id, title }) => ({ id, title })), players: [], stories: [], show: null,
   };
   for (let i = 0; i < players; i++) addPlayer(room, `p${i}`, `t${i}`, `Player${i}`, rng).online = true;

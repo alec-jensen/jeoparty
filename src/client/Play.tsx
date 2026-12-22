@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { BEST_STORY_BONUS, REACTIONS, type View } from '../shared/types.ts';
 import { useCountdown, type Room } from './lib.ts';
+import { ClassicPlay, classicScene, Scores } from './Classic.tsx';
 import { sfx, useCues, useTicks } from './sound.ts';
 import { stage, useScene, type Scene3D } from './stage.tsx';
 import {
@@ -178,6 +179,7 @@ export function VoteCards({ view, onVote }: { view: View; onVote?: (id: string) 
 function HostBar({ view, room }: { view: View; room: Room }) {
   const [open, setOpen] = useState(false);
   const reveals = ['reveal', 'rapsheet', 'match_reveal'].includes(view.phase);
+  const quizWaits = ['q_break', 'q_reveal', 'q_final_reveal'].includes(view.phase);
   return (
     <nav class="hostbar" aria-label="Host controls">
       {open && (
@@ -196,15 +198,16 @@ function HostBar({ view, room }: { view: View; room: Room }) {
       )}
       <button onClick={() => room.send({ type: 'pause' })}>{view.paused ? '▶ Resume' : '⏸'}</button>
       {reveals && view.deadline !== null && <button onClick={() => room.send({ type: 'hold' })}>✋ Hold</button>}
-      {(reveals || view.phase === 'intro') && <button class="primary" onClick={() => room.send({ type: 'next' })}>Next ▶</button>}
-      {['board', 'clue', 'match', 'wager', 'vote'].includes(view.phase) && <button onClick={() => room.send({ type: 'revealNow' })}>⏭ Time's up</button>}
-      {view.phase === 'clue' && <button onClick={() => room.send({ type: 'skip' })}>Skip</button>}
+      {(reveals || view.phase === 'intro' || quizWaits) && <button class="primary" onClick={() => room.send({ type: 'next' })}>Next ▶</button>}
+      {['board', 'clue', 'match', 'wager', 'vote', 'q_clue', 'q_final_wager', 'q_final_clue'].includes(view.phase) && <button onClick={() => room.send({ type: 'revealNow' })}>⏭ Time's up</button>}
+      {['clue', 'q_clue', 'q_wager', 'q_judging'].includes(view.phase) && <button onClick={() => room.send({ type: 'skip' })}>Skip</button>}
       <button aria-expanded={open} aria-label="More host controls" onClick={() => setOpen(!open)}>⋯</button>
     </nav>
   );
 }
 
 function sceneFor(view: View): Scene3D {
+  if (view.quiz) return classicScene(view);
   if (view.phase === 'over') return { kind: 'podium', mood: 'win', players: ranked(view).slice(0, 3) };
   const mood = view.phase === 'reveal' || view.phase === 'rapsheet' || view.phase === 'match_reveal' ? 'reveal'
     : view.phase === 'wager' || view.act?.kind === 'final' ? 'tense'
@@ -254,7 +257,9 @@ export function Play({ view, room }: { view: View; room: Room }) {
   );
 
   let body;
-  switch (view.phase) {
+  const quizmaster = view.mode === 'classic' && me.isHost;
+  if (view.quiz && view.phase !== 'over') body = <ClassicPlay view={view} room={room} />;
+  else switch (view.phase) {
     case 'intro':
       body = (
         <div class="act-card" key={view.act!.number}>
@@ -342,10 +347,10 @@ export function Play({ view, room }: { view: View; room: Room }) {
       body = (
         <>
           <div class="act-card">
-            <div class="eyebrow">You finished #{rank}</div>
-            <h1>{winner.id === me.id ? 'You win!' : `${winner.name} wins!`}</h1>
+            <div class="eyebrow">{quizmaster ? 'That’s a wrap' : `You finished #${rank}`}</div>
+            <h1>{view.quiz && view.settings.teams && winner.team !== null ? `${view.teamNames[winner.team]} wins!` : winner.id === me.id ? 'You win!' : `${winner.name} wins!`}</h1>
           </div>
-          <Leaderboard view={view} focus={me.id} />
+          <Scores view={view} />
           {view.bestStory && (
             <>
               <h2 class="center">♥ Story of the night</h2>
@@ -353,8 +358,8 @@ export function Play({ view, room }: { view: View; room: Room }) {
             </>
           )}
           <AwardCards view={view} awards={view.awards!} />
-          <h2 class="center">The semester, unredacted</h2>
-          <RecapList view={view} items={view.recap!} />
+          {view.recap && <h2 class="center">The semester, unredacted</h2>}
+          {view.recap && <RecapList view={view} items={view.recap} />}
           {me.isHost ? <button class="cta huge" onClick={() => room.send({ type: 'rematch' })}>Run it back</button> : <p class="center muted">Thanks for playing.</p>}
           {reactions}
         </>
@@ -369,9 +374,13 @@ export function Play({ view, room }: { view: View; room: Room }) {
         <Avatar player={self} size={38} />
         <div class="grow">
           <b>{self.name}</b>
-          <small>#{rank} of {view.players.length}{self.streak >= 3 && ` · 🔥 ${self.streak}`}</small>
+          <small>
+            {quizmaster ? 'Quizmaster' : view.quiz && view.settings.teams && self.team !== null ? view.teamNames[self.team]
+              : `#${rank} of ${ranked(view).length}`}
+            {self.streak >= 3 && ` · 🔥 ${self.streak}`}
+          </small>
         </div>
-        <strong class="score" key={self.score - pending}>{pts(self.score - pending)}</strong>
+        {!quizmaster && <strong class="score" key={self.score - pending}>{pts(self.score - pending)}</strong>}
         <Toggles />
       </header>
       {view.paused && <div class="banner">⏸ Paused</div>}

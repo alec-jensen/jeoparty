@@ -8,6 +8,7 @@ import QRCode from 'qrcode';
 import { MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
 import { act, addPlayer, nextWake, presence, tick, type Ctx } from './engine.ts';
 import { DEFAULT_CATEGORIES } from '../shared/prompts.ts';
+import { sampleBoard } from '../shared/boardDoc.ts';
 import { viewFor } from './view.ts';
 import { PHOTO_NAME, Store } from './store.ts';
 import { ROOM_VERSION, type Room } from './room.ts';
@@ -36,6 +37,8 @@ interface Conn {
   playerId: string | null;
   alive: boolean;
   budget: number;
+  latencyMs: number;
+  pingedAt: number;
 }
 
 export interface AppOptions {
@@ -54,7 +57,7 @@ export function createApp(options: AppOptions) {
   const leaving = new Map<string, NodeJS.Timeout>();
   const staticRoot = resolve(options.staticDir);
 
-  const ctx = (): Ctx => ({ now: Date.now(), rng });
+  const ctx = (latencyMs?: number): Ctx => ({ now: Date.now(), rng, latencyMs });
 
   function send(ws: WebSocket, msg: ServerMessage) {
     if (ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -145,7 +148,8 @@ export function createApp(options: AppOptions) {
     while (store.rooms.has(code));
     const room: Room = {
       version: ROOM_VERSION, code, hostId: '', createdAt: Date.now(), touchedAt: Date.now(), phase: 'lobby', deadline: null,
-      duration: 0, paused: false, pausedLeft: null, settings: { minutes: 40, pace: 'normal', doubles: true },
+      duration: 0, paused: false, pausedLeft: null, settings: { minutes: 40, pace: 'normal', doubles: true, teams: 0 },
+      mode: body.mode === 'receipts' ? 'receipts' : 'classic', boardDoc: sampleBoard(), teamNames: ['Pink', 'Blue', 'Lime', 'Gold'], quiz: null,
       categories: DEFAULT_CATEGORIES.map(({ id, title }) => ({ id, title })), players: [], stories: [], show: null,
     };
     const host = join_(room, name);
@@ -168,7 +172,7 @@ export function createApp(options: AppOptions) {
 
     if (parts.length === 2 && method === 'GET') {
       const host = room.players.find((p) => p.id === room.hostId);
-      return { code: room.code, host: host?.name ?? '', players: room.players.length };
+      return { code: room.code, host: host?.name ?? '', players: room.players.length, mode: room.mode };
     }
     if (parts[2] === 'join' && method === 'POST') {
       const player = join_(room, cleanName((await readJson(req)).name));
@@ -277,7 +281,7 @@ export function createApp(options: AppOptions) {
 
   // ── WebSocket ────────────────────────────────────────────────────────────
 
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
 
   wss.on('connection', (ws) => {
     let conn: Conn | null = null;
@@ -299,7 +303,7 @@ export function createApp(options: AppOptions) {
           send(ws, { type: 'gone', reason: 'missing' });
           return ws.close();
         }
-        conn = { ws, code: room.code, playerId: player?.id ?? null, alive: true, budget: 30 };
+        conn = { ws, code: room.code, playerId: player?.id ?? null, alive: true, budget: 30, latencyMs: 60, pingedAt: Date.now() };
         conns.add(conn);
         if (player) presence(room, player.id, true, ctx());
         ws.ping();
@@ -317,7 +321,7 @@ export function createApp(options: AppOptions) {
       }
       try {
         const photos = msg.type === 'kick' ? room.stories.map((s) => s.photo) : [];
-        const error = act(room, conn.playerId, msg as Action, ctx());
+        const error = act(room, conn.playerId, msg as Action, ctx(conn.latencyMs));
         // Don't keep a removed player's photos around.
         for (const photo of photos) {
           if (!room.stories.some((s) => s.photo === photo) && !inUse(room, photo)) store.deletePhoto(photo);
@@ -330,8 +334,12 @@ export function createApp(options: AppOptions) {
       }
     });
 
+    let best = Infinity;
     ws.on('pong', () => {
-      if (conn) conn.alive = true;
+      if (!conn) return;
+      conn.alive = true;
+      best = Math.min(best, Date.now() - conn.pingedAt);
+      conn.latencyMs = best / 2;
     });
 
     ws.on('close', () => {
@@ -361,6 +369,7 @@ export function createApp(options: AppOptions) {
       if (beats % 5 !== 0) continue;
       if (!c.alive) { c.ws.terminate(); continue; }
       c.alive = false;
+      c.pingedAt = Date.now();
       c.ws.ping();
     }
     if (beats % 3600 === 0) store.sweep();

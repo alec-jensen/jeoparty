@@ -8,7 +8,26 @@ import { setting3d, stage } from './stage.tsx';
 export const pts = (n: number) => n.toLocaleString('en-US');
 export const signed = (n: number) => `${n > 0 ? '+' : ''}${pts(n)}`;
 export const byId = (view: View, id: string | null | undefined) => view.players.find((p) => p.id === id);
-export const ranked = (view: View) => [...view.players].sort((a, b) => b.score - a.score);
+/** Everyone competing, best first. A classic quizmaster doesn't compete. */
+export const ranked = (view: View) =>
+  view.players.filter((p) => !(view.mode === 'classic' && p.isHost)).sort((a, b) => b.score - a.score);
+
+export function TeamScores({ view }: { view: View }) {
+  const teams = Array.from({ length: view.settings.teams }, (_, t) => {
+    const members = view.players.filter((p) => !p.isHost && p.team === t);
+    return { t, members, score: members[0]?.score ?? 0 };
+  }).sort((a, b) => b.score - a.score);
+  return (
+    <ol class="board-list">
+      {teams.map(({ t, members, score }) => (
+        <li key={t} class={`team team-${t}`}>
+          <span class="name"><b>{view.teamNames[t]}</b><small>{members.map((p) => p.name).join(', ')}</small></span>
+          <strong class={score < 0 ? 'neg' : ''}>{pts(score)}</strong>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export function Avatar({ player, size = 40 }: { player: Pick<PublicPlayer, 'color' | 'face'>; size?: number | string }) {
   return (
@@ -20,8 +39,8 @@ export function Avatar({ player, size = 40 }: { player: Pick<PublicPlayer, 'colo
 
 export function Wordmark({ big }: { big?: boolean }) {
   return (
-    <div class={big ? 'wordmark big' : 'wordmark'} aria-label="Receipts">
-      {[...'RECEIPTS'].map((c, i) => <span key={i} style={{ '--i': i }} aria-hidden="true">{c}</span>)}
+    <div class={big ? 'wordmark big' : 'wordmark'} aria-label="Jeoparty">
+      {[...'JEOPARTY'].map((c, i) => <span key={i} style={{ '--i': i }} aria-hidden="true">{c}</span>)}
     </div>
   );
 }

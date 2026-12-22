@@ -1,5 +1,6 @@
 // The data model. A room is one plain JSON document.
-import type { Category, Phase, Result, Settings, Story } from '../shared/types.ts';
+import type { BoardDoc } from '../shared/boardDoc.ts';
+import type { Category, Mode, Phase, QuizOutcome, Result, Settings, Story } from '../shared/types.ts';
 
 export const ROOM_VERSION = 3;
 
@@ -11,6 +12,7 @@ export interface Player {
   face: number;
   score: number;
   online: boolean;
+  team: number | null;
   allIns: number;
   streak: number;
   stats: Stats;
@@ -80,8 +82,48 @@ export interface Show {
   accused: Record<string, number>;
 }
 
+export interface QuizClue {
+  id: string;
+  category: string;
+  value: number;
+  text: string;
+  answer: string;
+  double: boolean;
+  used: boolean;
+}
+
+export interface Quiz {
+  rounds: { columns: { title: string; clueIds: string[] }[] }[];
+  clues: Record<string, QuizClue>;
+  round: number;
+  pickerId: string | null;
+  active: {
+    clueId: string;
+    openedAt: number;
+    buzzes: { playerId: string; pressedAt: number }[];
+    buzzerOpen: boolean;
+    /** Buzzes are collected until this time so latency doesn't decide the winner. */
+    buzzWindowEnds: number | null;
+    buzzWinnerId: string | null;
+    /** Sides that have already missed this one. */
+    lockedOut: string[];
+    earlyUntil: Record<string, number>;
+    wagerPlayerId: string | null;
+    wager: number | null;
+    rows: QuizOutcome[];
+  } | null;
+  outcome: { clueId: string; rows: QuizOutcome[] } | null;
+  last: string | null;
+  /** Keyed by side: a team, or a lone player. */
+  final: { clueId: string; eligible: string[]; wagers: Record<string, number>; answers: Record<string, string>; judgments: Record<string, boolean> } | null;
+}
+
 export interface Room {
   version: number;
+  mode: Mode;
+  boardDoc: BoardDoc;
+  teamNames: string[];
+  quiz: Quiz | null;
   code: string;
   hostId: string;
   createdAt: number;

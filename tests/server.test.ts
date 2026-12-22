@@ -47,7 +47,7 @@ const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcS
 
 describe('server', () => {
   it('runs a game over the network and survives a restart', async () => {
-    const host = (await call('/rooms', { name: 'Ana' })).body;
+    const host = (await call('/rooms', { name: 'Ana', mode: 'receipts' })).body;
     const code = host.code as string;
     const ben = (await call(`/rooms/${code}/join`, { name: 'Ben' })).body;
     const cam = (await call(`/rooms/${code.toLowerCase()}/join`, { name: 'Cam' })).body;

@@ -1,7 +1,7 @@
 {
   "name": "jeoparty",
   "version": "2.0.0",
-  "description": "A party quiz game about your own friends",
+  "description": "A 3D trivia game show, with a mode about your own friends",
   "type": "module",
   "license": "GPL-3.0-only",
   "scripts": {

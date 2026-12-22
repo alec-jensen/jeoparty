@@ -1,30 +1,34 @@
 // The big screen: read-only and safe to screen-share. It never learns a secret early.
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { View } from '../shared/types.ts';
+import { ClassicScreen, classicScene, classicTrack, Scores } from './Classic.tsx';
 import { ACT_NAMES } from './Lobby.tsx';
 import { useCountdown, useRoom } from './lib.ts';
 import { PinReveal, VoteCards } from './Play.tsx';
 import { audio, music, sfx, unlockAudio, useCues, useTicks, type Track } from './sound.ts';
-import { Backdrop, setting3d, useScene, type Scene3D } from './stage.tsx';
+import { Backdrop, setting3d, useScene, type Rect, type Scene3D } from './stage.tsx';
 import {
   Avatar, AwardCards, byId, Leaderboard, Notice, pts, ranked, Reactions, Receipt, RecapList, Timer,
   Toggles, Unmask, useImpact, useSuspense, Wordmark,
 } from './ui.tsx';
 
-function sceneFor(view: View): Scene3D {
+function sceneFor(view: View, rect: Rect | null): Scene3D {
+  if (view.quiz) return classicScene(view, rect);
   switch (view.phase) {
-    case 'lobby': return { kind: 'ring', mood: 'lobby', title: 'RECEIPTS', players: view.players.map(({ name, color, face }) => ({ name, color, face })) };
+    case 'lobby': return { kind: 'ring', mood: 'lobby', title: 'JEOPARTY', players: view.players.map(({ name, color, face }) => ({ name, color, face })) };
     case 'intro': return { kind: 'title', mood: view.act!.kind === 'final' ? 'tense' : view.act!.kind === 'board' ? 'board' : view.act!.kind, title: view.act!.title.toUpperCase(), y: 2.3, size: 0.26 };
     case 'over': return { kind: 'podium', mood: 'win', players: ranked(view).slice(0, 3) };
     case 'reveal': case 'rapsheet': case 'match_reveal': return { kind: 'ambient', mood: 'reveal' };
     case 'wager': return { kind: 'title', mood: 'tense', title: 'THE VERDICT', y: 3.6, size: 0.2 };
     case 'vote': return { kind: 'ambient', mood: 'win' };
-    case 'board': return { kind: 'ambient', mood: 'board' };
+    case 'board': return rect ? { kind: 'board', mood: 'board', columns: view.board!.columns, rect } : { kind: 'ambient', mood: 'board' };
+    case 'clue': return { kind: 'ambient', mood: view.act?.kind === 'final' ? 'tense' : view.act?.kind === 'speed' ? 'speed' : 'board', picked: view.clue!.id };
     default: return { kind: 'ambient', mood: view.act?.kind === 'final' ? 'tense' : view.act?.kind === 'speed' ? 'speed' : view.act?.kind === 'match' ? 'match' : 'board' };
   }
 }
 
 function trackFor(view: View): Track {
+  if (view.quiz && view.phase !== 'over') return classicTrack(view);
   if (view.paused) return null;
   switch (view.phase) {
     case 'lobby': case 'board': case 'over': case 'vote': return 'house';
@@ -48,10 +52,49 @@ function Ready({ view, done }: { view: View; done: string[] }) {
   );
 }
 
+/**
+ * Reserves the board's space and reports where it is, so the 3D board can stand
+ * there. With 3D off, this flat version is what shows.
+ */
+function TvBoard({ columns, onRect }: { columns: NonNullable<View['board']>['columns']; onRect: (rect: Rect) => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = ref.current!;
+      // Offsets ignore the entrance animation, unlike getBoundingClientRect.
+      let x = 0;
+      let y = 0;
+      for (let at: HTMLElement | null = el; at; at = at.offsetParent as HTMLElement | null) {
+        x += at.offsetLeft;
+        y += at.offsetTop;
+      }
+      onRect([x, y, el.offsetWidth, el.offsetHeight]);
+    };
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(ref.current!);
+    addEventListener('resize', measure);
+    return () => {
+      watch.disconnect();
+      removeEventListener('resize', measure);
+    };
+  }, []);
+  return (
+    <div class="tiles" ref={ref} style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+      {columns.map((col, x) => (
+        <div class="column" key={x}>
+          <div class="column-title">{col.title}</div>
+          {col.tiles.map((t, y) => <div key={t.id} class={t.used ? 'tile used' : 'tile'} style={{ '--i': x + y }}>{t.used ? '' : t.value}</div>)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /** The final ceremony: the podium first, then trophies, then the confessions. */
 function Finale({ view }: { view: View }) {
   const [page, setPage] = useState(0);
-  const pages = ['winner', 'awards', 'recap'] as const;
+  const pages = view.recap ? (['winner', 'awards', 'recap'] as const) : (['winner', 'awards'] as const);
   useEffect(() => {
     const t = setTimeout(() => setPage((p) => (p + 1) % pages.length), page === 0 ? 14_000 : 11_000);
     return () => clearTimeout(t);
@@ -62,11 +105,11 @@ function Finale({ view }: { view: View }) {
       {pages[page] === 'winner' && (
         <>
           <div class="act-card"><div class="eyebrow">And the winner is</div><h1>{winner.name}</h1></div>
-          <Leaderboard view={view} compact />
+          <Scores view={view} compact />
         </>
       )}
       {pages[page] === 'awards' && <AwardCards view={view} awards={view.awards!} />}
-      {pages[page] === 'recap' && (
+      {pages[page] === 'recap' && view.recap && (
         <>
           <h2>{view.bestStory ? '♥ Story of the night' : 'The semester, unredacted'}</h2>
           <RecapList view={view} items={view.bestStory ? [view.bestStory] : view.recap!.slice(0, 3)} />
@@ -76,8 +119,9 @@ function Finale({ view }: { view: View }) {
   );
 }
 
-function Screen({ view, skew, revealed }: { view: View; skew: number; revealed: boolean }) {
+function Screen({ view, skew, revealed, onRect }: { view: View; skew: number; revealed: boolean; onRect: (rect: Rect) => void }) {
   const picker = byId(view, view.pickerId);
+  if (view.quiz && view.phase !== 'over') return <ClassicScreen view={view} skew={skew} onRect={onRect} BoardSlot={TvBoard} />;
   switch (view.phase) {
     case 'lobby': {
       const link = `${location.origin}/p/${view.code}`;
@@ -89,17 +133,19 @@ function Screen({ view, skew, revealed }: { view: View; skew: number; revealed: 
             <div class="tv-link">{link.replace(/^https?:\/\//, '')}</div>
           </div>
           <div class="tv-cast">
-            <div class="counter"><b key={view.storyTotal}>{view.storyTotal}</b> confessions filed</div>
+            {view.mode === 'receipts'
+              ? <div class="counter">Receipts · <b key={view.storyTotal}>{view.storyTotal}</b> confessions filed</div>
+              : <div class="counter"><b key={view.players.length - 1}>{view.players.length - 1}</b> contestants ready</div>}
             <ul class="cast">
               {view.players.map((p) => (
                 <li key={p.id} class={p.online ? '' : 'offline'}>
                   <Avatar player={p} size="clamp(36px, 6vmin, 96px)" />
                   <b>{p.name}</b>
-                  <small class={p.storyCount ? 'good' : 'muted'}>{p.storyCount}</small>
+                  {view.mode === 'receipts' && <small class={p.storyCount ? 'good' : 'muted'}>{p.storyCount}</small>}
                 </li>
               ))}
             </ul>
-            {view.plan && (
+            {view.mode === 'receipts' && view.plan && (
               <ol class="running-order">
                 {view.plan.acts.map((a, i) => <li key={i} style={{ '--i': i }}><span>{ACT_NAMES[a.kind]}</span><b>{a.stories}</b></li>)}
               </ol>
@@ -126,14 +172,7 @@ function Screen({ view, skew, revealed }: { view: View; skew: number; revealed: 
             <h2>{picker?.name} picks</h2>
           </div>
           <Timer view={view} skew={skew} />
-          <div class="tiles" style={{ gridTemplateColumns: `repeat(${view.board!.columns.length}, minmax(0, 1fr))` }}>
-            {view.board!.columns.map((col, x) => (
-              <div class="column" key={x}>
-                <div class="column-title">{col.title}</div>
-                {col.tiles.map((t, y) => <div key={t.id} class={t.used ? 'tile used' : 'tile'} style={{ '--i': x + y }}>{t.used ? '' : t.value}</div>)}
-              </div>
-            ))}
-          </div>
+          <TvBoard columns={view.board!.columns} onRect={onRect} />
         </>
       );
     case 'clue': {
@@ -226,19 +265,20 @@ function Screen({ view, skew, revealed }: { view: View; skew: number; revealed: 
 export function Tv({ code }: { code: string }) {
   const room = useRoom(code, null);
   const [started, setStarted] = useState(false);
+  const [rect, setRect] = useState<Rect | null>(null);
   const { view } = room;
   const result = view?.result ?? null;
   const revealed = useSuspense(result?.id ?? null, view?.phase === 'rapsheet' ? 1400 : 2400, started);
   useImpact(result, revealed, started);
   useCues(started ? view : null, true);
-  useScene(view ? sceneFor(view) : { kind: 'ambient', mood: 'lobby' });
+  useScene(view ? sceneFor(view, rect) : { kind: 'ambient', mood: 'lobby' });
   const track = started && view ? trackFor(view) : null;
   useEffect(() => music(track), [track, audio.muted]);
   useEffect(() => () => music(null), []);
   const left = useCountdown(view?.deadline ?? null, room.skew);
   useTicks(left, started && view?.phase === 'clue');
 
-  const side = !!view && !['lobby', 'intro', 'over'].includes(view.phase);
+  const side = !!view && !['lobby', 'intro', 'over', 'q_break'].includes(view.phase);
   return (
     <>
       <Backdrop high />
@@ -258,10 +298,10 @@ export function Tv({ code }: { code: string }) {
             <Toggles />
             <button class="icon" aria-label="Full screen" onClick={() => void (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())}>⛶</button>
           </header>
-          <section class="stage" key={`${view.phase}${setting3d.on}`}><Screen view={view} skew={room.skew} revealed={revealed} /></section>
+          <section class="stage" key={`${view.phase}${setting3d.on}`}><Screen view={view} skew={room.skew} revealed={revealed} onRect={(r) => setRect((old) => (old?.join() === r.join() ? old : r))} /></section>
           {side && (
             <aside class="panel">
-              <Leaderboard view={view.result && !revealed ? hold(view) : view} compact={view.players.length > 9} />
+              <Scores view={view.result && !revealed ? hold(view) : view} compact={view.players.length > 9} />
             </aside>
           )}
           <Reactions view={view} reactions={room.reactions} />
