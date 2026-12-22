@@ -63,6 +63,8 @@ export function startPresenter3d() {
     stage.set(scene);
     // The flat board keeps its place in the layout but is only seen if 3D has nothing to show.
     boardEl!.style.visibility = scene.kind === 'board' || asking ? 'hidden' : '';
+    // The winners stand alone on the set, without the game screen showing through.
+    document.getElementById('gameScreen')!.style.visibility = gameOver ? 'hidden' : '';
 
     const question = asking ? category : '';
     if (question && question !== clue && question.includes('DAILY DOUBLE')) stage.burst('coins');
