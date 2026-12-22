@@ -1,32 +1,30 @@
-export type Mode = 'story' | 'classic';
+export type ActKind = 'board' | 'speed' | 'match' | 'final';
 
 export type Phase =
   | 'lobby'
-  | 'board'
-  | 'wager'        // classic Daily Double wager
-  | 'clue'         // story: everyone guesses. classic: buzzers
-  | 'judging'      // classic: quizmaster judges the spoken answer
-  | 'reveal'
-  | 'round_break'
-  | 'final_wager'
-  | 'final_clue'
-  | 'final_judging'
-  | 'final_reveal'
+  | 'intro'        // act title card
+  | 'board'        // picker chooses a tile
+  | 'clue'         // everyone accuses someone
+  | 'reveal'       // one story unmasked
+  | 'rapsheet'     // the speed-round stories unmasked one after another
+  | 'match'        // pin four stories on four people
+  | 'match_reveal'
+  | 'wager'        // bet on the final before seeing it
+  | 'vote'         // story of the night
   | 'over';
 
-export type GameLength = 'quick' | 'standard' | 'full';
-export type Difficulty = 1 | 2 | 3;
+export type Minutes = 20 | 40 | 60 | 90;
+export type Pace = 'chill' | 'normal' | 'fast';
 
 export interface Settings {
-  length: GameLength;
-  answerSeconds: number;
+  minutes: Minutes;
+  pace: Pace;
   doubles: boolean;
 }
 
 export interface Category {
   id: string;
   title: string;
-  prompt: string;
 }
 
 export interface Story {
@@ -35,7 +33,8 @@ export interface Story {
   categoryId: string;
   text: string;
   photo: string | null;
-  difficulty: Difficulty;
+  /** "Get this one in": picked first when not everything fits. */
+  starred: boolean;
   played: boolean;
 }
 
@@ -45,143 +44,160 @@ export interface PublicPlayer {
   color: number;
   face: number;
   score: number;
+  streak: number;
   online: boolean;
   isHost: boolean;
-  /** Classic mode: the host runs the game and does not compete. */
-  quizmaster: boolean;
   storyCount: number;
 }
 
-export interface TileView {
-  id: string;
-  value: number;
-  used: boolean;
+export interface PlanPreview {
+  acts: { kind: ActKind; stories: number }[];
+  used: number;
+  total: number;
+  /** Fewest and most stories any one writer gets into the show. */
+  perPlayer: [number, number];
+  minutes: number;
+}
+
+export interface ActView {
+  kind: ActKind;
+  number: number;
+  of: number;
+  title: string;
+  blurb: string;
 }
 
 export interface BoardView {
-  round: number;
-  totalRounds: number;
-  columns: { title: string; tiles: TileView[] }[];
+  columns: { title: string; tiles: { id: string; value: number; used: boolean }[] }[];
 }
 
 export interface ClueView {
-  tileId: string;
+  id: string;
   category: string;
   value: number;
   special: boolean;
-  /** Empty while a Daily Double wager is pending. */
   text: string;
   photo: string | null;
-  deadline: number | null;
-  duration: number;
-  /** Players who have locked in a guess (never what they guessed). */
+  suspects: string[];
+  /** Position within a speed round. */
+  number: number;
+  of: number;
   answeredIds: string[];
   myPick: string | null;
-  myDouble: boolean;
-  /** Story mode: true only in the author's own view. */
+  myAllIn: boolean;
+  /** True only in the author's own view. */
   isMine: boolean;
-  buzzerOpen: boolean;
-  buzzWinnerId: string | null;
-  lockedOutIds: string[];
-  wagerPlayerId: string | null;
-  wager: number | null;
-  wagerMax: number;
-  /** Classic mode: only ever sent to the quizmaster before the reveal. */
-  answer: string | null;
 }
 
 export interface ResultRow {
   playerId: string;
   pick: string | null;
   correct: boolean;
-  doubled: boolean;
+  allIn: boolean;
   delta: number;
   wager: number | null;
-  answerText: string | null;
 }
 
 export interface Result {
-  tileId: string;
+  id: string;
   category: string;
   value: number;
   text: string;
   photo: string | null;
-  authorId: string | null;
-  answer: string | null;
+  authorId: string;
+  suspects: string[];
   rows: ResultRow[];
   authorDelta: number;
   frameBonus: number;
 }
 
+export interface MatchView {
+  stories: { id: string; category: string; text: string; photo: string | null; mine: boolean }[];
+  suspects: string[];
+  myPicks: Record<string, string>;
+  doneIds: string[];
+}
+
+export interface MatchRevealView {
+  items: { id: string; text: string; photo: string | null; authorId: string | null; correctIds: string[]; myPick: string | null }[];
+  suspects: string[];
+  /** Items before this index are unmasked. */
+  step: number;
+  /** Points each player has made from this set so far. */
+  gains: Record<string, number>;
+}
+
+export interface VoteView {
+  items: { id: string; text: string; photo: string | null; authorId: string }[];
+  myVote: string | null;
+  doneIds: string[];
+}
+
 export interface Award {
   title: string;
+  icon: string;
   blurb: string;
   playerId: string;
   stat: string;
 }
 
 export interface RecapItem {
+  id: string;
   category: string;
   text: string;
   photo: string | null;
-  authorId: string | null;
-  answer: string | null;
+  authorId: string;
   correct: number;
   guesses: number;
+  votes: number;
 }
 
 export interface View {
   serverNow: number;
   code: string;
-  mode: Mode;
   phase: Phase;
   paused: boolean;
-  /** The current phase clock, if it has one. */
   deadline: number | null;
   duration: number;
   settings: Settings;
   categories: Category[];
   players: PublicPlayer[];
-  me: { id: string; isHost: boolean; quizmaster: boolean; chips: number; stories: Story[] } | null;
-  /** Classic mode: the quizmaster's editable board source. */
-  boardText: string | null;
+  me: { id: string; isHost: boolean; allIns: number; stories: Story[] } | null;
   storyTotal: number;
+  plan: PlanPreview | null;
+  act: ActView | null;
   board: BoardView | null;
   pickerId: string | null;
   clue: ClueView | null;
   result: Result | null;
-  final: {
-    category: string;
-    eligibleIds: string[];
-    doneIds: string[];
-    myWager: number | null;
-    wagerMax: number;
-    /** Classic final judging: quizmaster only. */
-    judging: { playerId: string; answer: string; wager: number; correct: boolean | null }[] | null;
-  } | null;
+  /** Speed round: which unmasking we're on. */
+  rapsheet: { number: number; of: number } | null;
+  match: MatchView | null;
+  matchReveal: MatchRevealView | null;
+  wager: { category: string; max: number; mine: number | null; doneIds: string[] } | null;
+  vote: VoteView | null;
   awards: Award[] | null;
   recap: RecapItem[] | null;
+  bestStory: RecapItem | null;
 }
 
 export type Action =
   | { type: 'start' }
   | { type: 'settings'; settings: Partial<Settings> }
-  | { type: 'categories'; categories: { id?: string; title: string; prompt?: string }[] }
-  | { type: 'boardText'; text: string }
+  | { type: 'categories'; categories: { id?: string; title: string }[] }
   | { type: 'profile'; color: number; face: number }
+  | { type: 'star'; storyId: string; starred: boolean }
   | { type: 'kick'; playerId: string }
   | { type: 'pick'; tileId: string }
-  | { type: 'guess'; pick: string; double?: boolean }
+  | { type: 'guess'; pick: string; allIn?: boolean }
+  | { type: 'match'; storyId: string; pick: string }
+  | { type: 'matchDone' }
   | { type: 'wager'; amount: number }
-  | { type: 'buzz' }
-  | { type: 'openBuzzers' }
-  | { type: 'judge'; correct: boolean }
-  | { type: 'finalAnswer'; text: string }
-  | { type: 'judgeFinal'; playerId: string; correct: boolean }
-  | { type: 'revealFinal' }
+  | { type: 'vote'; storyId: string }
+  | { type: 'hold' }
+  | { type: 'next' }
   | { type: 'revealNow' }
   | { type: 'skip' }
-  | { type: 'next' }
   | { type: 'pause' }
   | { type: 'adjust'; playerId: string; delta: number }
   | { type: 'end' }
@@ -193,9 +209,21 @@ export type ServerMessage =
   | { type: 'react'; playerId: string; emoji: string }
   | { type: 'gone'; reason: 'kicked' | 'missing' };
 
-export const REACTIONS = ['😂', '😱', '💀', '👏', '🧢', '❤️'] as const;
-export const AVATAR_FACES = ['🦊', '🐸', '🐙', '🦉', '🐼', '🦖', '🐝', '🦄', '🐧', '🦝', '🐲', '🦩', '🐌', '🦈', '🐐', '👻', '🤖', '👽'] as const;
-export const AVATAR_COLORS = ['#FF3D8E', '#FFC83D', '#5EEBC1', '#7C5CFF', '#FF8A3D', '#5BA9FF', '#FF6B6B', '#B8F35A'] as const;
-export const MAX_STORIES = 12;
+export const REACTIONS = ['😂', '😱', '💀', '👏', '🧢', '🔥', '❤️', '🤨'] as const;
+export const AVATAR_FACES = [
+  '🦊', '🐸', '🐙', '🦉', '🐼', '🦖', '🐝', '🦄', '🐧', '🦝', '🐲', '🦩', '🐌', '🦈', '🐐', '👻',
+  '🤖', '👽', '🐯', '🐨', '🦁', '🐷', '🐵', '🐺', '🦇', '🐢', '🦀', '🍄', '🌵', '🎃',
+] as const;
+export const AVATAR_COLORS = [
+  '#FF2E88', '#FFC933', '#3AD7FF', '#C6FF3D', '#7B4DFF', '#FF8A3D', '#2EE6A8', '#FF5C5C',
+  '#6C8CFF', '#FF77E1',
+] as const;
+
+export const MAX_PLAYERS = 20;
+export const MAX_STORIES = 30;
+export const MAX_STARS = 3;
 export const MAX_STORY_CHARS = 320;
-export const MAX_PLAYERS = 30;
+export const MIN_PLAYERS = 3;
+export const MIN_STORIES = 4;
+export const ALL_INS = 3;
+export const BEST_STORY_BONUS = 500;

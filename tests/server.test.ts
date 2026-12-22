@@ -47,14 +47,14 @@ const PIXEL = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcS
 
 describe('server', () => {
   it('runs a game over the network and survives a restart', async () => {
-    const host = (await call('/rooms', { name: 'Ana', mode: 'story' })).body;
+    const host = (await call('/rooms', { name: 'Ana' })).body;
     const code = host.code as string;
     const ben = (await call(`/rooms/${code}/join`, { name: 'Ben' })).body;
     const cam = (await call(`/rooms/${code.toLowerCase()}/join`, { name: 'Cam' })).body;
     expect((await call(`/rooms/${code}/join`, { name: 'ben' })).status).toBe(409);
 
-    for (const [i, p] of [host, ben, cam].entries()) {
-      const res = await call(`/rooms/${code}/stories`, { categoryId: 'food', text: `story ${i}`, difficulty: 2, photo: PIXEL }, p.token);
+    for (const [i, p] of [host, ben, cam, host].entries()) {
+      const res = await call(`/rooms/${code}/stories`, { categoryId: 'food', text: `story ${i}`, photo: PIXEL }, p.token);
       expect(res.status).toBe(200);
     }
     expect((await call(`/rooms/${code}/stories`, { categoryId: 'food', text: 'x' }, 'wrong')).status).toBe(401);
@@ -70,6 +70,8 @@ describe('server', () => {
 
     tv.send({ type: 'start' }); // spectators can't act
     a.send({ type: 'start' });
+    await a.until(() => a.state.view!.phase === 'intro');
+    a.send({ type: 'next' });
     await a.until(() => a.state.view!.phase === 'board');
     const tile = a.state.view!.board!.columns.flatMap((c) => c.tiles)[0]!;
     a.send({ type: 'pick', tileId: tile.id });

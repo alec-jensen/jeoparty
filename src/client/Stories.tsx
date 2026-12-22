@@ -1,41 +1,62 @@
-import { useRef, useState } from 'preact/hooks';
-import { MAX_STORIES, MAX_STORY_CHARS, type Difficulty, type Story, type View } from '../shared/types.ts';
-import { api, preparePhoto } from './lib.ts';
+// The confession booth: one prompt at a time, so there is always something to write.
+import { useMemo, useRef, useState } from 'preact/hooks';
+import { DEFAULT_CATEGORIES, PROMPTS } from '../shared/prompts.ts';
+import { MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, type Story, type View } from '../shared/types.ts';
+import { api, preparePhoto, type Room } from './lib.ts';
+import { sfx } from './sound.ts';
+import { stage } from './stage.tsx';
 
-const DIFFICULTY: [Difficulty, string][] = [[1, 'Kinda obvious'], [2, 'Could be anyone'], [3, 'Never guessing it']];
+const emoji = (id: string) => DEFAULT_CATEGORIES.find((c) => c.id === id)?.emoji ?? '🧾';
 
-/** Write, edit and delete your own secret stories. Nobody else can see them. */
-export function Stories({ view, token }: { view: View; token: string }) {
+const shuffled = <T,>(items: T[]) => items.map((v) => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+
+export function Stories({ view, room, token }: { view: View; room: Room; token: string }) {
+  const deck = useMemo(
+    () => shuffled(Object.entries(PROMPTS).flatMap(([categoryId, list]) => list.map((prompt) => ({ categoryId, prompt })))),
+    [],
+  );
+  const [at, setAt] = useState(0);
   const [editing, setEditing] = useState<string | null>(null);
-  const [categoryId, setCategoryId] = useState('');
+  const [chosen, setChosen] = useState<string | null>(null);
   const [text, setText] = useState('');
-  const [difficulty, setDifficulty] = useState<Difficulty>(2);
   /** undefined: unchanged · null: removed · string: new data URL */
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
-  const form = useRef<HTMLFormElement>(null);
+  const booth = useRef<HTMLFormElement>(null);
 
   const stories = view.me!.stories;
-  const category = view.categories.find((c) => c.id === categoryId) ?? view.categories[0]!;
+  const usable = deck.filter((d) => view.categories.some((c) => c.id === d.categoryId));
+  const card = usable[at % Math.max(1, usable.length)];
+  const categoryId = chosen && view.categories.some((c) => c.id === chosen) ? chosen : (card?.categoryId ?? view.categories[0]!.id);
+  const category = view.categories.find((c) => c.id === categoryId)!;
   const current = stories.find((s) => s.id === editing);
   const preview = photo === undefined ? current?.photo && `/uploads/${current.photo}` : photo;
+  const full = !editing && stories.length >= MAX_STORIES;
+  const stars = stories.filter((s) => s.starred).length;
 
   function reset() {
     setEditing(null);
+    setChosen(null);
     setText('');
     setPhoto(undefined);
     setError('');
   }
 
+  function shuffle() {
+    sfx.flip();
+    setChosen(null);
+    setAt((n) => n + 1);
+  }
+
   function edit(story: Story) {
     setEditing(story.id);
-    setCategoryId(story.categoryId);
+    setChosen(story.categoryId);
     setText(story.text);
-    setDifficulty(story.difficulty);
     setPhoto(undefined);
-    form.current?.scrollIntoView({ behavior: 'smooth' });
+    booth.current?.scrollIntoView({ behavior: 'smooth' });
   }
 
   async function submit(e: Event) {
@@ -43,10 +64,14 @@ export function Stories({ view, token }: { view: View; token: string }) {
     setBusy(true);
     setError('');
     try {
-      await api(`/rooms/${view.code}/stories${editing ? `/${editing}` : ''}`, {
-        token,
-        body: { categoryId: category.id, text, difficulty, photo },
-      });
+      await api(`/rooms/${view.code}/stories${editing ? `/${editing}` : ''}`, { token, body: { categoryId, text, photo } });
+      if (!editing) {
+        sfx.print();
+        setTimeout(() => sfx.stamp(), 650);
+        stage.burst('confetti');
+        setSent((n) => n + 1);
+        setAt((n) => n + 1);
+      }
       reset();
     } catch (err) {
       setError((err as Error).message);
@@ -55,7 +80,7 @@ export function Stories({ view, token }: { view: View; token: string }) {
   }
 
   async function remove(story: Story) {
-    if (!confirm('Delete this story?')) return;
+    if (!confirm('Shred this story?')) return;
     try {
       await api(`/rooms/${view.code}/stories/${story.id}`, { method: 'DELETE', token });
       if (editing === story.id) reset();
@@ -65,8 +90,9 @@ export function Stories({ view, token }: { view: View; token: string }) {
   }
 
   async function choosePhoto(e: Event) {
-    const file = (e.target as HTMLInputElement).files?.[0];
-    (e.target as HTMLInputElement).value = '';
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
     if (!file) return;
     try {
       setPhoto(await preparePhoto(file));
@@ -76,72 +102,90 @@ export function Stories({ view, token }: { view: View; token: string }) {
     }
   }
 
-  const full = !editing && stories.length >= MAX_STORIES;
-
   return (
     <section class="stack">
-      <form class="card stack" onSubmit={submit} ref={form}>
-        <h2>{editing ? 'Edit story' : 'Spill something'}</h2>
-        <p class="muted">Stays secret until it comes up in the game. Even the host can't peek. Don't use your own name!</p>
-        <div class="chips">
-          {view.categories.map((c) => (
-            <button type="button" key={c.id} class={c.id === category.id ? 'chip on' : 'chip'} onClick={() => setCategoryId(c.id)}>
-              {c.title}
-            </button>
-          ))}
-        </div>
-        <textarea
-          value={text}
-          onInput={(e) => setText(e.currentTarget.value)}
-          placeholder={category.prompt || 'What happened?'}
-          maxLength={MAX_STORY_CHARS}
-          rows={4}
-          aria-label="Your story"
-        />
-        <div class="muted right">{text.length}/{MAX_STORY_CHARS}</div>
+      <div class="meter">
+        <b>{stories.length}</b>
+        <span>
+          {stories.length === 0 ? 'confessions yet. Start with one.'
+            : stories.length < 5 ? 'on file. More stories, better show.'
+            : stories.length < 12 ? 'on file. You’re a goldmine.'
+            : 'on file. Seek help.'}
+        </span>
+        <div class="meter-bar"><div style={{ width: `${Math.min(100, (stories.length / 10) * 100)}%` }} /></div>
+      </div>
 
-        <input ref={fileInput} type="file" accept="image/*" hidden onChange={choosePhoto} />
-        {preview ? (
-          <div class="preview">
-            <img src={preview} alt="Your attachment" />
-            <button type="button" onClick={() => setPhoto(null)}>Remove photo</button>
+      <form class="booth" onSubmit={submit} ref={booth}>
+        {!editing && card && (
+          <div class="prompt-card" key={`${card.prompt}${sent}`}>
+            <span class="prompt-emoji">{emoji(card.categoryId)}</span>
+            <p>{card.prompt}</p>
+            <button type="button" class="ghost" onClick={shuffle}>🔀 Different prompt</button>
           </div>
-        ) : (
-          <button type="button" onClick={() => fileInput.current?.click()}>📷 Add a photo (optional)</button>
         )}
+        <div class="panel stack">
+          {editing && <h2>Edit story</h2>}
+          <textarea
+            value={text}
+            onInput={(e) => setText(e.currentTarget.value)}
+            placeholder="Spill it. Don't use your own name."
+            maxLength={MAX_STORY_CHARS}
+            rows={4}
+            aria-label="Your story"
+          />
+          <div class="row">
+            <label class="select">
+              <span class="sr">Category</span>
+              <select value={category.id} onChange={(e) => setChosen(e.currentTarget.value)}>
+                {view.categories.map((c) => <option key={c.id} value={c.id}>{emoji(c.id)} {c.title}</option>)}
+              </select>
+            </label>
+            <span class="muted grow right">{text.length}/{MAX_STORY_CHARS}</span>
+          </div>
 
-        <label class="muted">How hard is it to pin on you?</label>
-        <div class="segmented">
-          {DIFFICULTY.map(([value, label]) => (
-            <button type="button" key={value} class={difficulty === value ? 'on' : ''} onClick={() => setDifficulty(value)}>{label}</button>
-          ))}
+          <input ref={fileInput} type="file" accept="image/*" hidden onChange={choosePhoto} />
+          {preview ? (
+            <div class="preview">
+              <img src={preview} alt="Your attachment" />
+              <button type="button" onClick={() => setPhoto(null)}>Remove photo</button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => fileInput.current?.click()}>📸 Attach evidence</button>
+          )}
+
+          <button class="cta" disabled={busy || !text.trim() || full}>
+            {busy ? 'Filing…' : editing ? 'Save changes' : full ? `${MAX_STORIES} is the limit` : '🤫 File it secretly'}
+          </button>
+          {editing && <button type="button" onClick={reset}>Cancel</button>}
+          {error && <div class="error">{error}</div>}
         </div>
-
-        <button class="primary" disabled={busy || !text.trim() || full}>
-          {busy ? 'Saving…' : editing ? 'Save changes' : full ? "That's the limit" : '🤫 Submit secretly'}
-        </button>
-        {editing && <button type="button" onClick={reset}>Cancel</button>}
-        {error && <div class="error">{error}</div>}
       </form>
 
       {stories.length > 0 && (
-        <div class="stack">
-          <h3>Your stories ({stories.length})</h3>
-          {stories.map((s) => (
-            <article class="card" key={s.id}>
-              <div class="eyebrow">
-                {view.categories.find((c) => c.id === s.categoryId)?.title}
-                {s.played && ' · already played'}
-              </div>
-              <p>{s.text}</p>
-              {s.photo && <img class="thumb" src={`/uploads/${s.photo}`} alt="" />}
-              <div class="row">
-                <button onClick={() => edit(s)}>Edit</button>
-                <button onClick={() => remove(s)}>Delete</button>
-              </div>
-            </article>
-          ))}
-        </div>
+        <details class="panel" open={stories.length <= 3}>
+          <summary>🗂️ My file ({stories.length})</summary>
+          <p class="muted">Not everything fits in one show. Star up to {MAX_STARS} you most want in ({stars}/{MAX_STARS}).</p>
+          <ul class="my-stories">
+            {[...stories].reverse().map((s) => (
+              <li key={s.id}>
+                <button
+                  class={s.starred ? 'star on' : 'star'}
+                  aria-pressed={s.starred}
+                  aria-label={s.starred ? 'Unstar' : 'Star this story'}
+                  onClick={() => { sfx.select(); room.send({ type: 'star', storyId: s.id, starred: !s.starred }); }}
+                >
+                  ★
+                </button>
+                <div class="grow">
+                  <small>{emoji(s.categoryId)} {view.categories.find((c) => c.id === s.categoryId)?.title}{s.photo && ' · 📸'}{s.played && ' · already aired'}</small>
+                  <p>{s.text}</p>
+                </div>
+                <button class="icon" aria-label="Edit" onClick={() => edit(s)}>✏️</button>
+                <button class="icon" aria-label="Delete" onClick={() => remove(s)}>🗑️</button>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </section>
   );

@@ -11,7 +11,7 @@ const app = createApp({
   createPassword: process.env.HOST_PASSWORD || undefined,
 });
 
-app.server.listen(port, () => console.log(`Jeoparty is running on http://localhost:${port}`));
+app.server.listen(port, () => console.log(`Receipts is running on http://localhost:${port}`));
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {

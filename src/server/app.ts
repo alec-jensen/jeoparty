@@ -5,27 +5,18 @@ import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import QRCode from 'qrcode';
-import { MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type Mode, type ServerMessage } from '../shared/types.ts';
-import { act, addPlayer, addStory, nextWake, presence, tick, type Ctx } from './engine.ts';
-import { SAMPLE_BOARD } from './boardText.ts';
+import { MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
+import { act, addPlayer, nextWake, presence, tick, type Ctx } from './engine.ts';
+import { DEFAULT_CATEGORIES } from '../shared/prompts.ts';
 import { viewFor } from './view.ts';
 import { PHOTO_NAME, Store } from './store.ts';
-import type { Room } from './room.ts';
+import { ROOM_VERSION, type Room } from './room.ts';
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_ROOMS = 2000;
 // A refresh or a quick app switch shouldn't count as leaving.
 const OFFLINE_GRACE_MS = 5000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-
-export const DEFAULT_CATEGORIES = [
-  { id: 'academic', title: 'Academic Crimes', prompt: 'An exam, a deadline, an email to a professor you regret…' },
-  { id: 'food', title: 'Food Incidents', prompt: 'The worst (or weirdest) thing you ate or cooked' },
-  { id: 'night', title: 'After Dark', prompt: 'Something that only happens after midnight' },
-  { id: 'wins', title: 'Big Wins', prompt: 'A moment you were weirdly proud of' },
-  { id: 'cringe', title: 'Down Bad', prompt: 'The moment you wanted the floor to swallow you' },
-  { id: 'chaos', title: 'Pure Chaos', prompt: 'Anything else that makes no sense out of context' },
-];
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
@@ -43,8 +34,6 @@ interface Conn {
   ws: WebSocket;
   code: string;
   playerId: string | null;
-  latencyMs: number;
-  pingedAt: number;
   alive: boolean;
   budget: number;
 }
@@ -65,7 +54,7 @@ export function createApp(options: AppOptions) {
   const leaving = new Map<string, NodeJS.Timeout>();
   const staticRoot = resolve(options.staticDir);
 
-  const ctx = (latencyMs?: number): Ctx => ({ now: Date.now(), rng, latencyMs });
+  const ctx = (): Ctx => ({ now: Date.now(), rng });
 
   function send(ws: WebSocket, msg: ServerMessage) {
     if (ws.readyState === 1) ws.send(JSON.stringify(msg));
@@ -140,7 +129,6 @@ export function createApp(options: AppOptions) {
     if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
       throw new Refused('That name is taken. If it is you, open your personal link from your other device.', 409);
     }
-    if (room.phase.startsWith('final_')) throw new Refused('The final is underway. Join after this game.');
     return addPlayer(room, randomUUID(), randomBytes(18).toString('base64url'), name, rng);
   }
 
@@ -152,14 +140,13 @@ export function createApp(options: AppOptions) {
     }
     if (store.rooms.size >= MAX_ROOMS) throw new Refused('This server is full.', 503);
     const name = cleanName(body.name);
-    const mode: Mode = body.mode === 'classic' ? 'classic' : 'story';
     let code = '';
     do code = Array.from({ length: 5 }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
     while (store.rooms.has(code));
     const room: Room = {
-      code, mode, hostId: '', createdAt: Date.now(), touchedAt: Date.now(), phase: 'lobby', deadline: null, duration: 0,
-      paused: false, pausedLeft: null, settings: { length: 'standard', answerSeconds: 30, doubles: true },
-      categories: structuredClone(DEFAULT_CATEGORIES), players: [], stories: [], boardText: mode === 'classic' ? SAMPLE_BOARD : '', game: null,
+      version: ROOM_VERSION, code, hostId: '', createdAt: Date.now(), touchedAt: Date.now(), phase: 'lobby', deadline: null,
+      duration: 0, paused: false, pausedLeft: null, settings: { minutes: 40, pace: 'normal', doubles: true },
+      categories: DEFAULT_CATEGORIES.map(({ id, title }) => ({ id, title })), players: [], stories: [], show: null,
     };
     const host = join_(room, name);
     room.hostId = host.id;
@@ -167,6 +154,8 @@ export function createApp(options: AppOptions) {
     changed(room);
     return { code, token: host.token, playerId: host.id };
   }
+
+  const inUse = (room: Room, photo: string | null) => Object.values(room.show?.clues ?? {}).some((c) => c.photo === photo);
 
   async function api(req: IncomingMessage, url: URL): Promise<unknown> {
     const parts = url.pathname.split('/').filter(Boolean).slice(1);
@@ -179,7 +168,7 @@ export function createApp(options: AppOptions) {
 
     if (parts.length === 2 && method === 'GET') {
       const host = room.players.find((p) => p.id === room.hostId);
-      return { code: room.code, mode: room.mode, host: host?.name ?? '', players: room.players.length };
+      return { code: room.code, host: host?.name ?? '', players: room.players.length };
     }
     if (parts[2] === 'join' && method === 'POST') {
       const player = join_(room, cleanName((await readJson(req)).name));
@@ -207,19 +196,19 @@ export function createApp(options: AppOptions) {
         photo = saved;
       } else if (body.photo === null) photo = null;
 
-      const input = { categoryId: String(body.categoryId), text, photo, difficulty: Number(body.difficulty) };
       const oldPhoto = editing?.photo ?? null;
       // A story already on the board keeps its photo file until the game ends.
-      const inPlay = (name: string | null) => !!name && !!room.game && Object.values(room.game.clues).some((c) => c.photo === name);
-      const error = addStory(room, player.id, randomUUID(), input);
-      if (error) {
+      const inPlay = (name: string | null) => !!name && !!room.show && Object.values(room.show.clues).some((c) => c.photo === name);
+      const categoryId = String(body.categoryId);
+      if (!room.categories.some((c) => c.id === categoryId)) {
         if (photo !== oldPhoto) store.deletePhoto(photo);
-        throw new Refused(error);
+        throw new Refused('Pick a category.');
       }
       if (editing) {
-        const added = room.stories.pop()!;
-        Object.assign(editing, { ...added, id: editing.id, played: editing.played });
+        Object.assign(editing, { categoryId, text, photo });
         if (oldPhoto !== photo && !inPlay(oldPhoto)) store.deletePhoto(oldPhoto);
+      } else {
+        room.stories.push({ id: randomUUID(), authorId: player.id, categoryId, text, photo, starred: false, played: false });
       }
       changed(room);
       return { ok: true };
@@ -229,7 +218,7 @@ export function createApp(options: AppOptions) {
       const story = room.stories.find((s) => s.id === parts[3] && s.authorId === player.id);
       if (!story) throw new Refused('Story not found.', 404);
       room.stories = room.stories.filter((s) => s !== story);
-      if (!room.game || !Object.values(room.game.clues).some((c) => c.photo === story.photo)) store.deletePhoto(story.photo);
+      if (!inUse(room, story.photo)) store.deletePhoto(story.photo);
       changed(room);
       return { ok: true };
     }
@@ -310,7 +299,7 @@ export function createApp(options: AppOptions) {
           send(ws, { type: 'gone', reason: 'missing' });
           return ws.close();
         }
-        conn = { ws, code: room.code, playerId: player?.id ?? null, latencyMs: 60, pingedAt: Date.now(), alive: true, budget: 30 };
+        conn = { ws, code: room.code, playerId: player?.id ?? null, alive: true, budget: 30 };
         conns.add(conn);
         if (player) presence(room, player.id, true, ctx());
         ws.ping();
@@ -328,11 +317,10 @@ export function createApp(options: AppOptions) {
       }
       try {
         const photos = msg.type === 'kick' ? room.stories.map((s) => s.photo) : [];
-        const error = act(room, conn.playerId, msg as Action, ctx(conn.latencyMs));
+        const error = act(room, conn.playerId, msg as Action, ctx());
         // Don't keep a removed player's photos around.
         for (const photo of photos) {
-          const used = room.stories.some((s) => s.photo === photo) || Object.values(room.game?.clues ?? {}).some((c) => c.photo === photo);
-          if (!used) store.deletePhoto(photo);
+          if (!room.stories.some((s) => s.photo === photo) && !inUse(room, photo)) store.deletePhoto(photo);
         }
         if (error) send(ws, { type: 'error', message: error });
         changed(room);
@@ -342,12 +330,8 @@ export function createApp(options: AppOptions) {
       }
     });
 
-    let best = Infinity;
     ws.on('pong', () => {
-      if (!conn) return;
-      conn.alive = true;
-      best = Math.min(best, Date.now() - conn.pingedAt);
-      conn.latencyMs = best / 2;
+      if (conn) conn.alive = true;
     });
 
     ws.on('close', () => {
@@ -377,7 +361,6 @@ export function createApp(options: AppOptions) {
       if (beats % 5 !== 0) continue;
       if (!c.alive) { c.ws.terminate(); continue; }
       c.alive = false;
-      c.pingedAt = Date.now();
       c.ws.ping();
     }
     if (beats % 3600 === 0) store.sweep();

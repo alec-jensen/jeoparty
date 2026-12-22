@@ -1,268 +1,244 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useMemo, useState } from 'preact/hooks';
-import { AVATAR_COLORS, AVATAR_FACES, type BoardView, type PublicPlayer, type Result, type View } from '../shared/types.ts';
-import { money, useCountdown, type Reaction } from './lib.ts';
-import { sfx } from './sound.ts';
+import { useEffect, useState } from 'preact/hooks';
+import { AVATAR_COLORS, AVATAR_FACES, type Award, type PublicPlayer, type RecapItem, type Result, type View } from '../shared/types.ts';
+import { useCountdown, type Reaction } from './lib.ts';
+import { audio, music, sfx } from './sound.ts';
+import { setting3d, stage } from './stage.tsx';
 
-export function Avatar({ player, size = 40 }: { player: Pick<PublicPlayer, 'color' | 'face'>; size?: number }) {
+export const pts = (n: number) => n.toLocaleString('en-US');
+export const signed = (n: number) => `${n > 0 ? '+' : ''}${pts(n)}`;
+export const byId = (view: View, id: string | null | undefined) => view.players.find((p) => p.id === id);
+export const ranked = (view: View) => [...view.players].sort((a, b) => b.score - a.score);
+
+export function Avatar({ player, size = 40 }: { player: Pick<PublicPlayer, 'color' | 'face'>; size?: number | string }) {
   return (
-    <span class="avatar" style={{ background: AVATAR_COLORS[player.color], width: `${size}px`, height: `${size}px`, fontSize: `${size * 0.58}px` }}>
+    <span class="avatar" style={{ '--c': AVATAR_COLORS[player.color], '--s': typeof size === 'number' ? `${size}px` : size }}>
       {AVATAR_FACES[player.face]}
     </span>
   );
 }
 
-export function Logo({ small }: { small?: boolean }) {
-  return <div class={small ? 'logo small' : 'logo'}>JEOPARTY<span>!</span></div>;
+export function Wordmark({ big }: { big?: boolean }) {
+  return (
+    <div class={big ? 'wordmark big' : 'wordmark'} aria-label="Receipts">
+      {[...'RECEIPTS'].map((c, i) => <span key={i} style={{ '--i': i }} aria-hidden="true">{c}</span>)}
+    </div>
+  );
 }
 
-export const byId = (view: View, id: string | null | undefined) => view.players.find((p) => p.id === id);
-
-export function TimerBar({ deadline, duration, skew, paused }: { deadline: number | null; duration: number; skew: number; paused: boolean }) {
-  const left = useCountdown(deadline, skew);
-  if (paused) return <div class="timer paused">⏸ Paused</div>;
-  if (left === null || !duration) return null;
+export function Toggles() {
+  const [, force] = useState(0);
+  const redraw = () => force((n) => n + 1);
   return (
-    <div class={left < 5500 ? 'timer urgent' : 'timer'}>
-      <div class="timer-fill" style={{ transform: `scaleX(${Math.min(1, left / duration)})` }} />
+    <div class="toggles">
+      <button class="icon" aria-label={audio.muted ? 'Turn sound on' : 'Mute sound'} onClick={() => { audio.toggle(); if (audio.muted) music(null); redraw(); }}>
+        {audio.muted ? '🔇' : '🔊'}
+      </button>
+      <button class="icon" aria-pressed={setting3d.on} aria-label="Toggle 3D background" onClick={() => { setting3d.toggle(); redraw(); }}>
+        {setting3d.on ? '🧊' : '⬜'}
+      </button>
+    </div>
+  );
+}
+
+export function Timer({ view, skew }: { view: View; skew: number }) {
+  const left = useCountdown(view.deadline, skew);
+  if (view.paused) return <div class="timer paused">⏸ Paused</div>;
+  if (left === null || !view.duration) return null;
+  return (
+    <div class={left < 5500 ? 'timer urgent' : 'timer'} role="timer">
+      <div class="timer-fill" style={{ transform: `scaleX(${Math.min(1, left / view.duration)})` }} />
       <span>{Math.ceil(left / 1000)}</span>
     </div>
   );
 }
 
-export function Board({ board, onPick }: { board: BoardView; onPick?: (tileId: string) => void }) {
-  const rows = Math.max(...board.columns.map((c) => c.tiles.length));
+/** A confession, printed like a till receipt. */
+export function Receipt({ category, value, text, photo, children, stamp, style }: {
+  category: string;
+  value?: string;
+  text: string;
+  photo?: string | null;
+  children?: ComponentChildren;
+  stamp?: string;
+  style?: Record<string, string>;
+}) {
   return (
-    <div class="board" style={{ gridTemplateColumns: `repeat(${board.columns.length}, minmax(0, 1fr))` }}>
-      {board.columns.map((col, x) => (
-        <div class="board-cat" key={`h${x}`}><span>{col.title}</span></div>
-      ))}
-      {Array.from({ length: rows }, (_, y) =>
-        board.columns.map((col, x) => {
-          const tile = col.tiles[y];
-          if (!tile) return <div key={`${x}-${y}`} />;
-          return (
-            <button
-              key={tile.id}
-              class={tile.used ? 'tile used' : 'tile'}
-              style={{ animationDelay: `${(x + y) * 60}ms` }}
-              disabled={tile.used || !onPick}
-              onClick={() => onPick?.(tile.id)}
-              aria-label={`${col.title} for ${money(tile.value)}${tile.used ? ', played' : ''}`}
-            >
-              {tile.used ? '' : `$${tile.value}`}
-            </button>
-          );
-        }),
-      )}
+    <div class="receipt-wrap">
+      <article class="receipt tilt" style={style}>
+        <header>
+          <span>{category}</span>
+          {value && <span>{value}</span>}
+        </header>
+        <p>{text}</p>
+        {photo && <img src={`/uploads/${photo}`} alt="Evidence attached to this story" />}
+        {children}
+        <div class="barcode" aria-hidden="true" />
+        {stamp && <div class="stamp" aria-hidden="true">{stamp}</div>}
+      </article>
     </div>
   );
 }
 
-export function Photo({ name }: { name: string | null }) {
-  return name ? <img class="photo" src={`/uploads/${name}`} alt="Submitted by the mystery player" /> : null;
+/** False for a couple of suspenseful seconds after something new appears. */
+export function useSuspense(id: string | null, ms: number, loud: boolean): boolean {
+  const [shown, setShown] = useState<string | null>(null);
+  useEffect(() => {
+    if (!id) return setShown(null);
+    if (loud) sfx.drumroll();
+    const t = setTimeout(() => setShown(id), ms);
+    return () => clearTimeout(t);
+  }, [id]);
+  return id !== null && shown === id;
 }
 
-/** Scores sorted high to low. `hide` holds back points that haven't been revealed yet. */
-export function Scoreboard({ view, hide, limit }: { view: View; hide?: Result | null; limit?: number }) {
-  const rows = view.players
-    .filter((p) => !p.quizmaster)
-    .map((p) => ({ ...p, score: p.score - pendingPoints(hide, p.id) }))
-    .sort((a, b) => b.score - a.score);
+/** The unmasking: who the room accused, then the stamp. */
+export function Unmask({ view, revealed }: { view: View; revealed: boolean }) {
+  const result = view.result!;
+  const author = byId(view, result.authorId);
+  const total = result.rows.filter((r) => r.pick).length;
+  const bars = result.suspects
+    .map((id) => ({ player: byId(view, id)!, voters: result.rows.filter((r) => r.pick === id).map((r) => byId(view, r.playerId)!).filter(Boolean) }))
+    .filter((b) => b.player)
+    .sort((a, b) => b.voters.length - a.voters.length);
+  const scorers = result.rows.filter((r) => r.delta !== 0).sort((a, b) => b.delta - a.delta);
+
   return (
-    <ol class="scores">
-      {rows.slice(0, limit ?? rows.length).map((p, i) => (
-        <li key={p.id} class={p.online ? '' : 'offline'}>
-          <span class="rank">{i + 1}</span>
-          <Avatar player={p} size={30} />
-          <span class="name">{p.name}</span>
-          <strong class={p.score < 0 ? 'neg' : ''}>{money(p.score)}</strong>
+    <div class="unmask">
+      <Receipt category={result.category} text={result.text} photo={result.photo} stamp={revealed ? 'BUSTED' : undefined} />
+      <div class="verdict">
+        <h2>{revealed ? 'It was…' : 'The room says…'}</h2>
+        {revealed && author && (
+          <div class="culprit">
+            <div class="halo"><Avatar player={author} size="clamp(84px, 14vmin, 190px)" /></div>
+            <div class="culprit-name">{author.name}</div>
+            <div class="chips-row">
+              {result.authorDelta > 0 && <span class="pill lime">{signed(result.authorDelta)} for fooling people</span>}
+              {result.frameBonus > 0 && <span class="pill pink">{signed(result.frameBonus)} frame job</span>}
+              {result.authorDelta === 0 && total > 0 && <span class="pill">Fooled nobody</span>}
+            </div>
+          </div>
+        )}
+        <ul class="bars">
+          {bars.map(({ player, voters }, i) => (
+            <li key={player.id} class={revealed ? (player.id === result.authorId ? 'guilty' : 'innocent') : ''} style={{ '--i': i }}>
+              <Avatar player={player} size={34} />
+              <div class="bar">
+                <div class="bar-fill" style={{ '--w': total ? voters.length / total : 0 }} />
+                <span>{player.name}</span>
+              </div>
+              <b>{voters.length}</b>
+              <span class="voters">{voters.slice(0, 20).map((v) => <Avatar key={v.id} player={v} size={18} />)}</span>
+            </li>
+          ))}
+        </ul>
+        {revealed && scorers.length > 0 && (
+          <ul class="scorers">
+            {scorers.map((r, i) => {
+              const p = byId(view, r.playerId);
+              return p ? (
+                <li key={p.id} style={{ '--i': i }} class={r.delta < 0 ? 'neg' : ''}>
+                  <Avatar player={p} size={20} /> {p.name} <b>{signed(r.delta)}</b>{r.allIn && ' 💰'}
+                </li>
+              ) : null;
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Plays the stamp, shake and confetti at the moment of truth. */
+export function useImpact(result: Result | null, revealed: boolean, loud: boolean) {
+  useEffect(() => {
+    if (!revealed || !result) return;
+    stage.shake();
+    stage.burst('confetti');
+    if (loud) {
+      sfx.reveal();
+      setTimeout(() => (result.rows.some((r) => r.correct) ? sfx.applause() : sfx.wrong()), 450);
+    }
+  }, [revealed, result?.id]);
+}
+
+export function Leaderboard({ view, limit, focus, compact }: { view: View; limit?: number; focus?: string; compact?: boolean }) {
+  const all = ranked(view).map((p, i) => ({ ...p, rank: i + 1 }));
+  let rows = limit ? all.slice(0, limit) : all;
+  const mine = focus ? all.find((p) => p.id === focus) : undefined;
+  if (mine && !rows.includes(mine)) rows = [...rows, mine];
+  return (
+    <ol class={compact ? 'board-list compact' : 'board-list'}>
+      {rows.map((p) => (
+        <li key={p.id} class={`${p.online ? '' : 'offline'} ${p.id === focus ? 'mine' : ''}`}>
+          <span class="rank">{p.rank}</span>
+          <Avatar player={p} size={compact ? 22 : 30} />
+          <span class="name">{p.name}{p.streak >= 3 && ' 🔥'}</span>
+          <strong class={p.score < 0 ? 'neg' : ''}>{pts(p.score)}</strong>
         </li>
       ))}
     </ol>
   );
 }
 
-export function pendingPoints(result: Result | null | undefined, playerId: string): number {
-  if (!result) return 0;
-  const row = result.rows.find((r) => r.playerId === playerId);
-  return (row?.delta ?? 0) + (result.authorId === playerId ? result.authorDelta + result.frameBonus : 0);
-}
-
-/** False for a few suspenseful seconds after a result first appears. */
-export function useSuspense(result: Result | null, sound: boolean): boolean {
-  const [shown, setShown] = useState<string | null>(null);
-  const id = result?.tileId ?? null;
-  useEffect(() => {
-    if (!id) return setShown(null);
-    if (sound) sfx.drum();
-    const t = setTimeout(() => {
-      setShown(id);
-      if (sound) result!.rows.some((r) => r.correct) ? sfx.reveal() : sfx.wrong();
-    }, 2400);
-    return () => clearTimeout(t);
-  }, [id]);
-  return id !== null && shown === id;
-}
-
-export function Confetti() {
-  const bits = useMemo(
-    () => Array.from({ length: 70 }, (_, i) => ({
-      left: `${Math.random() * 100}%`,
-      background: AVATAR_COLORS[i % AVATAR_COLORS.length]!,
-      animationDelay: `${Math.random() * 0.8}s`,
-      animationDuration: `${2.2 + Math.random() * 2}s`,
-    })),
-    [],
-  );
-  return <div class="confetti" aria-hidden="true">{bits.map((style, i) => <i key={i} style={style} />)}</div>;
-}
-
-/** The big moment: who got blamed, then who actually did it. */
-export function Reveal({ view, revealed }: { view: View; revealed: boolean }) {
-  const result = view.result!;
-  const story = view.mode === 'story';
-  const author = byId(view, result.authorId);
-  const picks = result.rows.filter((r) => r.pick);
-  const suspects = view.players
-    .map((p) => ({ player: p, voters: picks.filter((r) => r.pick === p.id).map((r) => byId(view, r.playerId)).filter(Boolean) as PublicPlayer[] }))
-    .filter((s) => s.voters.length || (revealed && s.player.id === result.authorId))
-    .sort((a, b) => b.voters.length - a.voters.length);
-
+export function AwardCards({ view, awards }: { view: View; awards: Award[] }) {
   return (
-    <div class="reveal">
-      {revealed && <Confetti />}
-      <div class="eyebrow">{result.category} · {money(result.value)}</div>
-      <p class="clue-text smaller">{result.text}</p>
-      <Photo name={result.photo} />
-
-      {story && (
-        <>
-          <h2 class="reveal-title">{revealed ? 'It was…' : suspects.length ? 'The room blames…' : 'Nobody guessed!'}</h2>
-          {revealed && author && (
-            <div class="culprit">
-              <Avatar player={author} size={96} />
-              <div class="culprit-name">{author.name}</div>
-              {result.authorDelta + result.frameBonus > 0 && (
-                <div class="good">
-                  +{money(result.authorDelta + result.frameBonus)} for fooling people
-                  {result.frameBonus > 0 && ' (frame job bonus!)'}
-                </div>
-              )}
-            </div>
-          )}
-          <ul class="suspects">
-            {suspects.map(({ player, voters }) => (
-              <li key={player.id} class={revealed && player.id === result.authorId ? 'guilty' : ''}>
-                <Avatar player={player} size={34} />
-                <span class="name">{player.name}</span>
-                <span class="voters">{voters.map((v) => <Avatar key={v.id} player={v} size={24} />)}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-
-      {!story && revealed && (
-        <div class="culprit">
-          <div class="eyebrow">Answer</div>
-          <div class="culprit-name">{result.answer}</div>
-        </div>
-      )}
-
-      {revealed && (
-        <ul class="deltas">
-          {result.rows.filter((r) => r.delta !== 0 || r.answerText !== null).map((r, i) => {
-            const p = byId(view, r.playerId);
-            return p ? (
-              <li key={i}>
-                <Avatar player={p} size={24} />
-                <span class="name">
-                  {p.name}
-                  {r.doubled && r.wager === null && ' ⚡'}
-                  {r.answerText !== null && <em> “{r.answerText || '—'}”</em>}
-                </span>
-                <strong class={r.delta < 0 || !r.correct ? 'neg' : 'good'}>{r.delta > 0 ? '+' : ''}{money(r.delta)}</strong>
-              </li>
-            ) : null;
-          })}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-export function Awards({ view }: { view: View }) {
-  const ranked = view.players.filter((p) => !p.quizmaster).sort((a, b) => b.score - a.score);
-  const podium = [ranked[1], ranked[0], ranked[2]];
-  return (
-    <div class="finale">
-      <Confetti />
-      <h1>{ranked[0]?.name} wins!</h1>
-      <div class="podium">
-        {podium.map((p, i) => p && (
-          <div key={p.id} class={`step place${[2, 1, 3][i]}`}>
-            <Avatar player={p} size={i === 1 ? 76 : 56} />
-            <div class="name">{p.name}</div>
-            <div class="block">{money(p.score)}</div>
+    <div class="awards">
+      {awards.map((a, i) => {
+        const p = byId(view, a.playerId);
+        return p ? (
+          <div class="award tilt" key={a.title} style={{ '--i': i }}>
+            <span class="award-icon">{a.icon}</span>
+            <h3>{a.title}</h3>
+            <Avatar player={p} size={40} />
+            <b>{p.name}</b>
+            <span class="pill">{a.stat}</span>
+            <span class="muted">{a.blurb}</span>
           </div>
-        ))}
-      </div>
-      <div class="awards">
-        {view.awards?.map((a) => {
-          const p = byId(view, a.playerId);
-          return p ? (
-            <div class="award" key={a.title}>
-              <Avatar player={p} size={44} />
-              <div>
-                <h3>{a.title}</h3>
-                <div><b>{p.name}</b> · {a.stat}</div>
-                <div class="muted">{a.blurb}</div>
-              </div>
-            </div>
-          ) : null;
-        })}
-      </div>
+        ) : null;
+      })}
     </div>
   );
 }
 
-export function Recap({ view }: { view: View }) {
-  if (!view.recap?.length) return null;
+export function RecapList({ view, items }: { view: View; items: RecapItem[] }) {
   return (
-    <section class="recap">
-      <h2>{view.mode === 'story' ? 'The Semester, Unredacted' : 'Every clue'}</h2>
-      {view.recap.map((item, i) => {
+    <div class="recap">
+      {items.map((item) => {
         const author = byId(view, item.authorId);
         return (
-          <article class="card" key={i}>
-            <div class="eyebrow">{item.category}</div>
-            <p>{item.text}</p>
-            <Photo name={item.photo} />
-            {author ? (
-              <div class="byline">
-                <Avatar player={author} size={28} /> <b>{author.name}</b>
-                <span class="muted">{item.correct} of {item.guesses} guessed right</span>
-              </div>
-            ) : item.answer && <div class="byline"><b>{item.answer}</b></div>}
-          </article>
+          <Receipt key={item.id} category={item.category} text={item.text} photo={item.photo}>
+            <footer>
+              {author && <Avatar player={author} size={26} />}
+              <b>{author?.name ?? 'Someone who left'}</b>
+              <span>{item.correct}/{item.guesses} got it{item.votes > 0 && ` · ${item.votes} ♥`}</span>
+            </footer>
+          </Receipt>
         );
       })}
-    </section>
+    </div>
   );
 }
 
-export function Reactions({ reactions }: { reactions: Reaction[] }) {
+export function Reactions({ view, reactions }: { view: View; reactions: Reaction[] }) {
   return (
     <div class="reactions" aria-hidden="true">
-      {reactions.map((r) => <span key={r.id} style={{ left: `${(r.id * 37) % 90}%` }}>{r.emoji}</span>)}
+      {reactions.map((r) => {
+        const p = byId(view, r.playerId);
+        return (
+          <span key={r.id} style={{ left: `${8 + ((r.id * 37) % 82)}%` }}>
+            {r.emoji}
+            {p && <small>{p.name}</small>}
+          </span>
+        );
+      })}
     </div>
   );
 }
 
 export function Notice({ title, children }: { title: string; children?: ComponentChildren }) {
   return (
-    <div class="notice">
+    <div class="panel notice">
       <h2>{title}</h2>
       {children}
     </div>

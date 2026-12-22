@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'preact/hooks';
-import type { Mode } from '../shared/types.ts';
 import { api, saveToken } from './lib.ts';
-import { Logo } from './ui.tsx';
+import { Backdrop, useScene } from './stage.tsx';
+import { Toggles, Wordmark } from './ui.tsx';
 
 export function Home() {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-  const [mode, setMode] = useState<Mode>('story');
   const [password, setPassword] = useState('');
   const [needsPassword, setNeedsPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const wide = innerWidth > 900;
+  useScene({ kind: 'title', mood: 'lobby', title: 'RECEIPTS', y: wide ? 5.3 : 5.1, size: wide ? 0.19 : 0.1 });
 
   useEffect(() => { api('/config').then((c) => setNeedsPassword(c.needsPassword)).catch(() => {}); }, []);
 
@@ -18,7 +19,7 @@ export function Home() {
     e.preventDefault();
     setBusy(true);
     try {
-      const game = await api('/rooms', { body: { name, mode, password } });
+      const game = await api('/rooms', { body: { name, password } });
       saveToken(game.code, game.token);
       location.assign(`/p/${game.code}`);
     } catch (err) {
@@ -28,32 +29,32 @@ export function Home() {
   }
 
   return (
-    <main class="page">
-      <Logo />
-      <p class="tagline">The quiz show where <em>your friends</em> are the clues.</p>
+    <>
+      <Backdrop high={wide} />
+      <Toggles />
+      <main class="page home">
+        <Wordmark big />
+        <p class="tagline">The game show about <em>your own semester</em>.<br />Everyone confesses. Nobody signs. Guess who.</p>
 
-      <form class="card stack" onSubmit={create}>
-        <h2>Start a game</h2>
-        <div class="choice" role="radiogroup">
-          <button type="button" role="radio" aria-checked={mode === 'story'} class={mode === 'story' ? 'on' : ''} onClick={() => setMode('story')}>
-            <b>🕵️ Who Did That?</b>
-            <span>Everyone secretly submits stories. Guess who it was.</span>
-          </button>
-          <button type="button" role="radio" aria-checked={mode === 'classic'} class={mode === 'classic' ? 'on' : ''} onClick={() => setMode('classic')}>
-            <b>🔔 Classic trivia</b>
-            <span>You write the board and host. Friends buzz in.</span>
-          </button>
-        </div>
-        <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Your name" maxLength={18} required autoComplete="nickname" />
-        {needsPassword && <input type="password" value={password} onInput={(e) => setPassword(e.currentTarget.value)} placeholder="Host password" required />}
-        <button class="primary" disabled={busy || !name.trim()}>Create game</button>
-        {error && <div class="error">{error}</div>}
-      </form>
+        <form class="panel stack" onSubmit={create}>
+          <h2>Start a show</h2>
+          <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Your name" maxLength={18} required autoComplete="nickname" aria-label="Your name" />
+          {needsPassword && <input type="password" value={password} onInput={(e) => setPassword(e.currentTarget.value)} placeholder="Host password" required />}
+          <button class="cta" disabled={busy || !name.trim()}>Create and invite friends</button>
+          {error && <div class="error">{error}</div>}
+        </form>
 
-      <form class="card row" onSubmit={(e) => { e.preventDefault(); if (code.trim()) location.assign(`/p/${code.trim().toUpperCase()}`); }}>
-        <input value={code} onInput={(e) => setCode(e.currentTarget.value.toUpperCase())} placeholder="Game code" maxLength={5} aria-label="Game code" autoCapitalize="characters" />
-        <button>Join</button>
-      </form>
-    </main>
+        <form class="panel row" onSubmit={(e) => { e.preventDefault(); if (code.trim()) location.assign(`/p/${code.trim().toUpperCase()}`); }}>
+          <input value={code} onInput={(e) => setCode(e.currentTarget.value.toUpperCase())} placeholder="Got a code?" maxLength={5} aria-label="Game code" autoCapitalize="characters" />
+          <button>Join</button>
+        </form>
+
+        <ol class="how">
+          <li><b>Spill</b><span>Friends add stories for days, with photos.</span></li>
+          <li><b>Accuse</b><span>3 to 20 players work out who did what.</span></li>
+          <li><b>Expose</b><span>Lineups, speed trials, a final verdict.</span></li>
+        </ol>
+      </main>
+    </>
   );
 }

@@ -1,5 +1,7 @@
 // The data model. A room is one plain JSON document.
-import type { Category, Mode, Phase, Result, Settings, Story } from '../shared/types.ts';
+import type { Category, Phase, Result, Settings, Story } from '../shared/types.ts';
+
+export const ROOM_VERSION = 3;
 
 export interface Player {
   id: string;
@@ -9,7 +11,7 @@ export interface Player {
   face: number;
   score: number;
   online: boolean;
-  chips: number;
+  allIns: number;
   streak: number;
   stats: Stats;
 }
@@ -21,83 +23,77 @@ export interface Stats {
   fooled: number;
   /** All guesses made about this player's stories. */
   faced: number;
-  /** Times wrongly accused of someone else's story. */
+  /** Times wrongly accused. */
   blamed: number;
   fastestMs: number | null;
+  bestStreak: number;
 }
 
 export interface Clue {
   id: string;
+  storyId: string;
+  authorId: string;
   category: string;
+  text: string;
+  photo: string | null;
   value: number;
   special: boolean;
   used: boolean;
-  text: string;
-  photo: string | null;
-  storyId: string | null;
-  authorId: string | null;
-  answer: string | null;
+  /** Set when the author is removed. */
+  dropped: boolean;
+  /** Chosen when the clue opens; always includes the author. */
+  suspects: string[];
 }
 
 export interface Guess {
   pick: string;
-  double: boolean;
-  at: number;
+  allIn: boolean;
+  /** Milliseconds it took. */
+  ms: number;
 }
 
-export interface Active {
-  clueId: string;
-  openedAt: number;
-  guesses: Record<string, Guess>;
-  buzzes: { playerId: string; pressedAt: number }[];
-  buzzerOpen: boolean;
-  /** Buzzes are collected until this time so latency doesn't decide the winner. */
-  buzzWindowEnds: number | null;
-  buzzWinnerId: string | null;
-  lockedOut: string[];
-  earlyUntil: Record<string, number>;
-  wagerPlayerId: string | null;
-  wager: number | null;
-  rows: Result['rows'];
-}
+export type Act =
+  | { kind: 'board'; columns: { title: string; clueIds: string[] }[] }
+  | { kind: 'speed'; clueIds: string[]; index: number }
+  | { kind: 'match'; sets: string[][]; index: number }
+  | { kind: 'final'; clueId: string };
 
-export interface Final {
-  clue: Clue;
-  eligible: string[];
-  wagers: Record<string, number>;
-  guesses: Record<string, string>;
-  answers: Record<string, string>;
-  judgments: Record<string, boolean>;
-}
-
-export interface Game {
-  rounds: { columns: { title: string; clueIds: string[] }[] }[];
+export interface Show {
+  acts: Act[];
+  act: number;
   clues: Record<string, Clue>;
-  round: number;
   pickerId: string | null;
-  active: Active | null;
+  current: string | null;
+  openedAt: number;
+  guesses: Record<string, Record<string, Guess>>;
   result: Result | null;
-  final: Final | null;
-  finalClue: Clue | null;
+  /** Progress through a rapsheet or match reveal. */
+  step: number;
+  matchPicks: Record<string, Record<string, string>>;
+  matchDone: Record<string, true>;
+  gains: Record<string, number>;
+  wagers: Record<string, number>;
+  shortlist: string[];
+  votes: Record<string, string>;
   history: { clueId: string; correct: number; guesses: number }[];
+  /** How often each player has stood in a lineup, to share the suspicion around. */
+  accused: Record<string, number>;
 }
 
 export interface Room {
+  version: number;
   code: string;
-  mode: Mode;
   hostId: string;
   createdAt: number;
   touchedAt: number;
   phase: Phase;
   deadline: number | null;
   duration: number;
-  /** Milliseconds left on the clock while paused. */
-  pausedLeft: number | null;
   paused: boolean;
+  pausedLeft: number | null;
   settings: Settings;
   categories: Category[];
   players: Player[];
   stories: Story[];
-  boardText: string;
-  game: Game | null;
+  show: Show | null;
 }
