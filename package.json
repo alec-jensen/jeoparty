@@ -1,55 +1,34 @@
 {
   "name": "jeoparty",
-  "version": "1.0.0",
-  "description": "Jeopardy and Jackbox mix",
-  "main": "index.js",
-  "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
-    "preview": "astro preview",
-    "start": "tsx server.mjs",
-    "check": "astro check"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/alec-jensen/jeoparty.git"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "version": "2.0.0",
+  "description": "A 3D trivia game show, with a mode about your own friends",
   "type": "module",
-  "bugs": {
-    "url": "https://github.com/alec-jensen/jeoparty/issues"
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build",
+    "start": "tsx src/server/index.ts",
+    "check": "tsc --noEmit",
+    "test": "vitest run"
   },
-  "homepage": "https://github.com/alec-jensen/jeoparty#readme",
   "dependencies": {
-    "@astrojs/node": "^10.1.0",
-    "astro": "^6.3.1",
-    "bcrypt": "^6.0.0",
-    "better-sqlite3": "^12.10.0",
-    "drizzle-orm": "0.45.2",
-    "jsonwebtoken": "^9.0.3",
-    "mysql2": "^3.22.3",
-    "opentype.js": "^2.0.0",
+    "@fontsource/anton": "^5.3.1",
+    "@fontsource/space-grotesk": "^5.3.1",
+    "@fontsource/space-mono": "^5.3.1",
+    "preact": "^11.3.0",
     "qrcode": "^1.5.4",
-    "three": "^0.184.0",
-    "tsx": "^4.21.0",
-    "ws": "^8.20.1"
-  },
-  "optionalDependencies": {
-    "tsconfig-paths": "^4.2.0"
+    "three": "^0.188.0",
+    "tsx": "^4.23.16",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.9",
-    "@types/bcrypt": "^6.0.0",
-    "@types/better-sqlite3": "^7.6.13",
-    "@types/jsonwebtoken": "^9.0.10",
-    "@types/node": "^25.7.0",
-    "@types/qrcode": "^1.5.5",
-    "@types/three": "^0.184.1",
-    "@types/ws": "^8.18.1",
-    "drizzle-kit": "^0.31.0",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.6"
+    "@preact/preset-vite": "^2.10.6",
+    "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "@types/three": "^0.188.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
   }
 }

@@ -1,7 +1,5 @@
 node_modules/
 dist/
-.astro/
+data/
 .env
 .DS_Store
-/tmp/
-dev.db
