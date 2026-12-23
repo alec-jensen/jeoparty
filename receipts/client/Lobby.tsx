@@ -1,10 +1,11 @@
 import { BASE } from './base.ts';
 import { useState } from 'preact/hooks';
 import {
-  AVATAR_COLORS, AVATAR_FACES, MIN_PLAYERS, MIN_STORIES,
+  AVATAR_COLORS, MIN_PLAYERS, MIN_STORIES,
   type ActKind, type Minutes, type Pace, type View,
 } from '../shared/types.ts';
-import { copyText, type Room } from './lib.ts';
+import { ALIENS, alienPicture } from '../shared/aliens.ts';
+import { copyText, joinLink, type Room } from './lib.ts';
 import { sfx } from './sound.ts';
 import { useScene } from './stage.tsx';
 import { Stories } from './Stories.tsx';
@@ -22,7 +23,7 @@ function CopyButton({ text, label, cta }: { text: string; label: string; cta?: b
 }
 
 function Invite({ view }: { view: View }) {
-  const link = `${location.origin}${BASE}/p/${view.code}`;
+  const link = joinLink(view.code, view.origin);
   async function share() {
     if (navigator.share) await navigator.share({ title: 'Receipts', text: 'Add your stories, then we play.', url: link }).catch(() => {});
     else await copyText(link);
@@ -52,7 +53,7 @@ function Cast({ view, room }: { view: View; room: Room }) {
             <b>{p.name}</b>
             <small class={p.done ? 'good' : 'muted'}>{p.done ? `✓ Done · ${p.storyCount}` : p.storyCount ? `${p.storyCount} so far` : 'Nothing yet'}</small>
             {p.id === view.me?.id && <span class="you">YOU</span>}
-            {view.me?.isHost && p.id !== view.me.id && (
+            {view.me?.isHost && !view.open && p.id !== view.me.id && (
               <button class="remove" aria-label={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}? Their stories go too.`) && room.send({ type: 'kick', playerId: p.id })}>✕</button>
             )}
           </li>
@@ -81,15 +82,15 @@ function Look({ view, room }: { view: View; room: Room }) {
   const taken = new Set(view.players.filter((p) => p.id !== me.id).map((p) => p.face));
   return (
     <details class="panel">
-      <summary><Avatar player={me} size={30} /> Change your look</summary>
+      <summary><Avatar player={me} size={38} /> Change your alien</summary>
       <div class="swatches">
         {AVATAR_COLORS.map((c, i) => (
           <button key={c} class={me.color === i ? 'on' : ''} style={{ background: c }} aria-label={`Colour ${i + 1}`} onClick={() => room.send({ type: 'profile', color: i, face: me.face })} />
         ))}
       </div>
       <div class="swatches">
-        {AVATAR_FACES.map((f, i) => (
-          <button key={f} class={me.face === i ? 'on' : ''} disabled={taken.has(i)} onClick={() => room.send({ type: 'profile', color: me.color, face: i })}>{f}</button>
+        {ALIENS.map((a, i) => (
+          <button key={a.name} class={me.face === i ? 'alien on' : 'alien'} disabled={taken.has(i)} aria-label={a.name} title={a.name} onClick={() => room.send({ type: 'profile', color: me.color, face: i })}><img src={alienPicture(i, me.color)} alt="" loading="lazy" /></button>
         ))}
       </div>
     </details>
@@ -100,6 +101,7 @@ function RunningOrder({ view }: { view: View }) {
   const plan = view.plan;
   if (!plan) return <p class="muted">The running order appears once there are a few stories.</p>;
   const [low, high] = plan.perPlayer;
+  const short = plan.fills[view.settings.minutes] - plan.total;
   return (
     <div class="stack">
       <ol class="running-order">
@@ -108,7 +110,10 @@ function RunningOrder({ view }: { view: View }) {
         ))}
       </ol>
       <p class="muted">
-        About {plan.minutes} minutes. {plan.used} of {plan.total} stories air
+        {short > 0
+          ? <><b>You have enough for about {plan.minutes} minutes.</b> {short} more {short === 1 ? 'story' : 'stories'} would fill {view.settings.minutes}. </>
+          : <>About {plan.minutes} minutes. </>}
+        {plan.used} of {plan.total} stories air
         {plan.used < plan.total ? `; the other ${plan.total - plan.used} wait for a rematch` : ''}.{' '}
         Each writer gets {low === high ? low : `${low} to ${high}`} in.
       </p>
@@ -128,6 +133,7 @@ function HostSetup({ view, room }: { view: View; room: Room }) {
         {([20, 40, 60, 90] as Minutes[]).map((m) => (
           <button key={m} class={settings.minutes === m ? 'on' : ''} aria-pressed={settings.minutes === m} onClick={() => set({ minutes: m })}>
             <b>{m}</b> min
+            {view.plan && <small>{view.plan.fills[m] <= view.plan.total ? '✓ filled' : `${view.plan.fills[m]} stories`}</small>}
           </button>
         ))}
       </div>
@@ -171,8 +177,9 @@ function HostSetup({ view, room }: { view: View; room: Room }) {
 export function Lobby({ view, room, token }: { view: View; room: Room; token: string }) {
   useScene({ kind: 'ambient', mood: 'lobby' });
   const host = view.me!.isHost;
+  const here = view.players.filter((p) => p.online).length;
   const enough = view.players.length >= MIN_PLAYERS && view.storyTotal >= MIN_STORIES;
-  const personal = `${location.origin}${BASE}/p/${view.code}#key=${token}`;
+  const personal = `${joinLink(view.code, view.origin)}#key=${token}`;
 
   return (
     <div class="stack">
@@ -181,7 +188,7 @@ export function Lobby({ view, room, token }: { view: View; room: Room; token: st
       <Stories view={view} room={room} token={token} />
       <DoneToggle view={view} room={room} />
       <Cast view={view} room={room} />
-      {host && <HostSetup view={view} room={room} />}
+      {host && !view.open && <HostSetup view={view} room={room} />}
       <Look view={view} room={room} />
       {!view.me!.claimed && <details class="panel">
         <summary>📱 Switch devices</summary>
@@ -189,11 +196,24 @@ export function Lobby({ view, room, token }: { view: View; room: Room; token: st
         <CopyButton text={personal} label="Copy my personal link" />
       </details>}
       {host ? (
-        <button class="cta huge" disabled={!enough} onClick={() => room.send({ type: 'start' })}>
-          {enough ? '▶ Start the show' : `Need ${MIN_PLAYERS} players and ${MIN_STORIES} stories`}
-        </button>
+        view.open ? (
+          <>
+            <p class="center">The lobby is open. {here} of {view.players.length} {here === 1 ? 'is' : 'are'} here.</p>
+            <button class="cta huge" disabled={!enough} onClick={() => room.send({ type: 'start' })}>
+              {enough ? '▶ Start the show' : `Need ${MIN_PLAYERS} players and ${MIN_STORIES} stories`}
+            </button>
+            <button type="button" onClick={() => room.send({ type: 'open', open: false })}>Close the lobby again</button>
+          </>
+        ) : (
+          <>
+            <p class="center muted">Friends can only add stories for now. Open the lobby on game night to let them in.</p>
+            <button class="cta huge" onClick={() => { sfx.select(); room.send({ type: 'open', open: true }); }}>🚪 Open the lobby</button>
+          </>
+        )
+      ) : view.open ? (
+        <p class="banner lime">You're in! The show starts when the host says so.</p>
       ) : (
-        <p class="center muted">Add stories any time. The host starts the show when everyone's ready.</p>
+        <p class="center muted">The game isn't open yet. Add your stories now, and come back to this page on game night.</p>
       )}
     </div>
   );

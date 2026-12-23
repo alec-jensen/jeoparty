@@ -10,11 +10,13 @@ export async function api<T = any>(path: string, options: { method?: string; bod
       ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
+    // Long enough for a photo on a bad connection, but not forever.
+    signal: AbortSignal.timeout(60_000),
   }).catch(() => {
     throw new Error("Can't reach the server.");
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as any).error ?? 'Something went wrong.');
+  if (!res.ok) throw Object.assign(new Error((data as any).error ?? 'Something went wrong.'), { status: res.status });
   return data as T;
 }
 
@@ -32,12 +34,15 @@ export const forgetToken = (code: string) => {
   try { localStorage.removeItem(`jp:${code}`); } catch {}
 };
 
+/** The link friends open to play. */
+export const joinLink = (code: string, origin?: string) => `${origin ?? location.origin}${BASE}/p/${code}`;
+
 export interface Reaction { id: number; emoji: string; playerId: string }
 
 export interface Room {
   view: View | null;
   connected: boolean;
-  gone: 'kicked' | 'missing' | null;
+  gone: 'kicked' | 'missing' | 'private' | null;
   error: string | null;
   reactions: Reaction[];
   /** Server clock minus local clock, ms. */
@@ -54,22 +59,36 @@ export function useRoom(code: string, token: string | null, enabled = true): Roo
   const [reactions, setReactions] = useState<Reaction[]>([]);
   const socket = useRef<WebSocket | null>(null);
   const skew = useRef(0);
+  const turn = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (!enabled) return;
     let stopped = false;
     let retry: ReturnType<typeof setTimeout>;
+    let probe: ReturnType<typeof setTimeout>;
+    let heard = 0;
+    /** Whether this connection has said anything yet. A new one that hasn't gets less patience. */
+    let greeted = false;
     let nextId = 0;
     setGone(null);
 
     const connect = () => {
+      clearTimeout(retry);
+      const old = socket.current;
       const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${BASE}/ws`);
       socket.current = ws;
+      old?.close();
+      heard = Date.now();
+      greeted = false;
       ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', room: code, token }));
       ws.onmessage = (event) => {
+        if (socket.current !== ws) return;
+        heard = Date.now();
+        greeted = true;
         const msg = JSON.parse(event.data) as ServerMessage;
         if (msg.type === 'state') {
           skew.current = msg.view.serverNow - Date.now();
+          turn.current = msg.view.turn;
           setView(msg.view);
           setConnected(true);
         } else if (msg.type === 'error') setError(msg.message);
@@ -83,25 +102,44 @@ export function useRoom(code: string, token: string | null, enabled = true): Roo
         }
       };
       ws.onclose = () => {
+        if (socket.current !== ws) return;
         setConnected(false);
-        if (!stopped) retry = setTimeout(connect, 1000);
+        // Not all at the same instant, when it was the server that went away.
+        if (!stopped) retry = setTimeout(connect, 700 + Math.random() * 800);
       };
+    };
+    const reconnect = () => {
+      setConnected(false);
+      connect();
     };
     connect();
 
-    // Phones freeze sockets in the background; reconnect as soon as we return.
+    // A connection can die without either end being told, such as when a phone changes network. The
+    // server says something every five seconds, so silence means it's gone.
+    const watch = setInterval(() => { if (!stopped && Date.now() - heard > (greeted ? 9000 : 4500)) reconnect(); }, 1000);
+
+    // Phones freeze sockets in the background; check as soon as we return.
     const wake = () => {
-      if (!document.hidden && socket.current && socket.current.readyState > 1 && !stopped) {
-        clearTimeout(retry);
-        connect();
-      }
+      if (document.hidden || stopped) return;
+      if (socket.current?.readyState !== 1) return reconnect();
+      const asked = Date.now();
+      socket.current.send(JSON.stringify({ type: 'ping' }));
+      clearTimeout(probe);
+      probe = setTimeout(() => { if (!stopped && heard < asked) reconnect(); }, 2500);
     };
     document.addEventListener('visibilitychange', wake);
+    addEventListener('pageshow', wake);
+    addEventListener('online', wake);
     return () => {
       stopped = true;
       clearTimeout(retry);
+      clearTimeout(probe);
+      clearInterval(watch);
       document.removeEventListener('visibilitychange', wake);
+      removeEventListener('pageshow', wake);
+      removeEventListener('online', wake);
       socket.current?.close();
+      socket.current = null;
     };
   }, [code, token, enabled]);
 
@@ -112,11 +150,35 @@ export function useRoom(code: string, token: string | null, enabled = true): Roo
   }, [error]);
 
   const send = useCallback<Room['send']>((action) => {
-    if (socket.current?.readyState === 1) socket.current.send(JSON.stringify(action));
+    if (socket.current?.readyState === 1) socket.current.send(JSON.stringify({ ...action, turn: turn.current }));
     else setError('Reconnecting… try that again.');
   }, []);
 
   return { view, connected, gone, error, reactions, skew: skew.current, send };
+}
+
+/** Keeps the screen from dimming or locking, where the browser allows it. */
+export function useAwake(on: boolean) {
+  useEffect(() => {
+    if (!on || !navigator.wakeLock) return;
+    let lock: WakeLockSentinel | null = null;
+    let stopped = false;
+    // The browser drops it whenever the page is hidden.
+    const ask = () => {
+      if (document.hidden) return;
+      navigator.wakeLock.request('screen').then((got) => {
+        if (stopped) return void got.release();
+        lock = got;
+      }).catch(() => {});
+    };
+    ask();
+    document.addEventListener('visibilitychange', ask);
+    return () => {
+      stopped = true;
+      document.removeEventListener('visibilitychange', ask);
+      void lock?.release().catch(() => {});
+    };
+  }, [on]);
 }
 
 /** Milliseconds left until a server deadline, updated a few times a second. */

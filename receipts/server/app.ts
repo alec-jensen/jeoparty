@@ -6,8 +6,8 @@ import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import QRCode from 'qrcode';
-import { MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
-import { act, addPlayer, isDone, nextWake, presence, tick, type Ctx } from './engine.ts';
+import { MAX_BLANK_CHARS, MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
+import { act, addPlayer, isDone, nextWake, presence, tick, waitForPlayers, type Ctx } from './engine.ts';
 import { DEFAULT_CATEGORIES } from '../shared/prompts.ts';
 import { viewFor } from './view.ts';
 import { PHOTO_NAME, Store } from './store.ts';
@@ -15,8 +15,14 @@ import { ROOM_VERSION, type Room } from './room.ts';
 
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_ROOMS = 2000;
-// A refresh or a quick app switch shouldn't count as leaving.
-const OFFLINE_GRACE_MS = 5000;
+// A refresh, a quick app switch or a wifi hiccup shouldn't count as leaving.
+const OFFLINE_GRACE_MS = 10_000;
+// After a restart, everyone gets a bit longer to find their way back.
+const RESTART_GRACE_MS = 20_000;
+// Taps that only make sense for the step of the show they were made on.
+const STEP_ACTIONS = new Set(['pick', 'guess', 'match', 'matchDone', 'wager', 'vote', 'choose', 'bluff', 'hold', 'next', 'revealNow', 'skip', 'skipRound']);
+const ANSWERS = new Set(['guess', 'match', 'matchDone', 'choose', 'bluff', 'wager', 'vote']);
+const SCREEN_ACTIONS = new Set(['open', 'start', 'next', 'hold', 'revealNow', 'skip', 'skipRound', 'pause', 'end', 'rematch']);
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 const TYPES: Record<string, string> = {
@@ -36,8 +42,12 @@ interface Conn {
   code: string;
   playerId: string | null;
   claimed: boolean;
+  /** A big screen signed in as the show's creator. */
+  runs: boolean;
   alive: boolean;
   budget: number;
+  /** Counted apart, so hammering an emoji can't use up the message with your answer in it. */
+  reacts: number;
 }
 
 export interface AppOptions {
@@ -47,6 +57,8 @@ export interface AppOptions {
   account: (req: IncomingMessage) => Promise<string | null>;
   /** Folder of the host's own sound files, if any. */
   soundDir?: string;
+  /** The address to put in join links and QR codes. Without it, the page's own address is used. */
+  origin?: string;
 }
 
 /** Where Receipts is mounted. */
@@ -60,6 +72,7 @@ export function createApp(options: AppOptions) {
   const timers = new Map<string, NodeJS.Timeout>();
   const leaving = new Map<string, NodeJS.Timeout>();
   const staticRoot = resolve(options.staticDir);
+  const origin = (() => { try { return options.origin ? new URL(options.origin).origin : undefined; } catch { return undefined; } })();
 
   const ctx = (): Ctx => ({ now: Date.now(), rng });
 
@@ -75,7 +88,13 @@ export function createApp(options: AppOptions) {
     const wake = nextWake(room);
     if (wake !== null) {
       timers.set(room.code, setTimeout(() => {
-        tick(room, ctx());
+        // Nothing above this to catch it: one bad step must not take the server, and every other show, down.
+        try {
+          tick(room, ctx());
+        } catch (err) {
+          console.error(`Show ${room.code} could not move on from ${room.phase}, trying again:`, err);
+          room.deadline = Date.now() + 3000;
+        }
         changed(room);
       }, Math.max(0, wake - Date.now()) + 5));
     }
@@ -87,12 +106,38 @@ export function createApp(options: AppOptions) {
         c.ws.close();
         continue;
       }
-      send(c.ws, { type: 'state', view: viewFor(room, c.playerId, now, c.claimed) });
+      try {
+        send(c.ws, { type: 'state', view: { ...viewFor(room, c.playerId, now, c.claimed, c.runs), origin } });
+      } catch (err) {
+        console.error(`Could not draw show ${room.code} in ${room.phase}:`, err);
+      }
     }
   }
 
-  // Resume clocks for games that were in flight when the server stopped.
-  for (const room of store.rooms.values()) if (nextWake(room) !== null) changed(room);
+  const connected = (room: Room, playerId: string) => [...conns].some((c) => c.code === room.code && c.playerId === playerId);
+
+  /** Counts a player as gone unless they are back in time. */
+  function expectBack(room: Room, playerId: string, ms: number) {
+    const key = `${room.code}:${playerId}`;
+    clearTimeout(leaving.get(key));
+    leaving.set(key, setTimeout(() => {
+      leaving.delete(key);
+      if (connected(room, playerId)) return;
+      presence(room, playerId, false, ctx());
+      changed(room);
+    }, ms));
+  }
+
+  // Shows that were running when the server stopped wait for the first player to return, and don't
+  // give up on the others straight away. Otherwise the show would play on to an empty room.
+  for (const room of store.rooms.values()) {
+    const running = room.phase !== 'lobby' && room.phase !== 'over';
+    waitForPlayers(room, Date.now());
+    for (const p of room.players) {
+      if (running && p.online) expectBack(room, p.id, RESTART_GRACE_MS);
+      else p.online = false;
+    }
+  }
 
   // ── HTTP ─────────────────────────────────────────────────────────────────
 
@@ -113,8 +158,9 @@ export function createApp(options: AppOptions) {
   }
 
   const cleanName = (raw: unknown) => {
-    const name = String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 18);
-    if (!name) throw new Refused('Tell us your name.');
+    // By character, so an emoji on the end isn't cut in half.
+    const name = [...String(raw ?? '').replace(/\s+/g, ' ').trim()].slice(0, 18).join('');
+    if (!/[^\s\p{C}]/u.test(name)) throw new Refused('Tell us your name.');
     return name;
   };
 
@@ -181,7 +227,7 @@ export function createApp(options: AppOptions) {
     const parts = url.pathname.split('/').filter(Boolean).slice(1);
     const method = req.method;
 
-    if (parts[0] === 'config' && method === 'GET') return { canCreate: !!(await options.account(req)) };
+    if (parts[0] === 'config' && method === 'GET') return { canCreate: !!(await options.account(req)), origin };
     if (parts[0] === 'sounds' && method === 'GET') {
       const dir = options.soundDir;
       return dir && existsSync(dir) ? readdirSync(dir).filter((f) => /\.(mp3|ogg|wav|m4a)$/i.test(f)) : [];
@@ -211,7 +257,7 @@ export function createApp(options: AppOptions) {
       const host = room.players.find((p) => p.id === room.hostId);
       return {
         code: room.code, host: host?.name ?? '', players: room.players.length,
-        cast: room.players.filter((p) => p !== host).map(({ id, name, color, face, online }) => ({ id, name, color, face, online })),
+        cast: room.players.filter((p) => p !== host).map(({ id, name, color, face }) => ({ id, name, color, face, online: connected(room, id) })),
       };
     }
     if (parts.length === 2 && method === 'DELETE') {
@@ -231,7 +277,7 @@ export function createApp(options: AppOptions) {
       if (!player) throw new Refused('They are not in this game.', 404);
       // Hosts come back through their account; the host's controls can't be picked from a list.
       if (player.id === room.hostId) throw new Refused('The host gets in from their own account.', 403);
-      if (player.online) throw new Refused(`${player.name} is already here on another device.`, 409);
+      if (connected(room, player.id)) throw new Refused(`${player.name} is already here on another device. Close it there first.`, 409);
       const token = randomBytes(18).toString('base64url');
       player.claims = [...(player.claims ?? []), token].slice(-10);
       changed(room);
@@ -242,12 +288,18 @@ export function createApp(options: AppOptions) {
       const body = await readJson(req);
       const editing = parts[3] ? room.stories.find((s) => s.id === parts[3] && s.authorId === player.id) : undefined;
       if (parts[3] && !editing) throw new Refused('Story not found.', 404);
+      const text = String(body.text ?? '').trim();
+      // The reply to the first try got lost and they sent it again.
+      if (!editing && room.stories.some((s) => s.authorId === player.id && s.text === text)) return { ok: true };
       if (!editing && room.stories.filter((s) => s.authorId === player.id).length >= MAX_STORIES) {
         throw new Refused(`${MAX_STORIES} stories is the limit. Save some for next semester.`);
       }
-      const text = String(body.text ?? '').trim();
       if (!text) throw new Refused('Write what happened.');
       if (text.length > MAX_STORY_CHARS) throw new Refused(`Keep it under ${MAX_STORY_CHARS} characters.`);
+
+      // The words to black out: only kept if they are still there after an edit.
+      const wanted = body.blank === undefined ? (editing?.blank ?? '') : String(body.blank ?? '').trim();
+      const blank = wanted && wanted.length <= MAX_BLANK_CHARS && wanted !== text && text.includes(wanted) ? wanted : null;
 
       // photo: a data URL to set one, null to remove it, absent to keep it.
       let photo = editing?.photo ?? null;
@@ -267,10 +319,10 @@ export function createApp(options: AppOptions) {
         throw new Refused('Pick a category.');
       }
       if (editing) {
-        Object.assign(editing, { categoryId, text, photo });
+        Object.assign(editing, { categoryId, text, photo, blank });
         if (oldPhoto !== photo && !inPlay(oldPhoto)) store.deletePhoto(oldPhoto);
       } else {
-        room.stories.push({ id: randomUUID(), authorId: player.id, categoryId, text, photo, starred: false, played: false });
+        room.stories.push({ id: randomUUID(), authorId: player.id, categoryId, text, photo, blank, starred: false, played: false });
       }
       changed(room);
       return { ok: true };
@@ -296,7 +348,7 @@ export function createApp(options: AppOptions) {
         'Content-Length': info.size,
         'Cache-Control': cache,
       });
-      createReadStream(path).pipe(res);
+      createReadStream(path).on('error', () => res.destroy()).pipe(res);
       return true;
     } catch {
       return false;
@@ -306,7 +358,7 @@ export function createApp(options: AppOptions) {
   async function handle(req: IncomingMessage, res: ServerResponse) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    const url = new URL(req.url ?? '/', 'http://local');
+    const url = new URL(`http://local${req.url ?? '/'}`);
     if (url.pathname === BASE) {
       res.writeHead(302, { Location: `${BASE}/` });
       return res.end();
@@ -346,12 +398,22 @@ export function createApp(options: AppOptions) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
   const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-    if (new URL(req.url ?? '/', 'http://local').pathname !== `${BASE}/ws`) return;
+    if ((req.url ?? '').split('?')[0] !== `${BASE}/ws`) return;
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   };
 
   wss.on('connection', (ws, req: IncomingMessage) => {
     let conn: Conn | null = null;
+    let asking = false;
+    const account = options.account(req).catch(() => null);
+    /** `playerId`: null for the big screen. */
+    const enter = (room: Room, playerId: string | null, claimed: boolean) => {
+      conn = { ws, code: room.code, playerId, claimed, runs: !playerId, alive: true, budget: 30, reacts: 6 };
+      conns.add(conn);
+      if (playerId) presence(room, playerId, true, ctx());
+      ws.ping();
+      changed(room);
+    };
     const helloTimeout = setTimeout(() => ws.close(), 10_000);
 
     ws.on('error', () => ws.terminate());
@@ -362,7 +424,7 @@ export function createApp(options: AppOptions) {
       if (!msg || typeof msg !== 'object') return;
 
       if (!conn) {
-        if (msg.type !== 'hello') return;
+        if (msg.type !== 'hello' || asking) return;
         clearTimeout(helloTimeout);
         const room = store.rooms.get(String(msg.room).toUpperCase());
         const player = room && msg.token ? byToken(room, String(msg.token)) : undefined;
@@ -370,33 +432,52 @@ export function createApp(options: AppOptions) {
           send(ws, { type: 'gone', reason: 'missing' });
           return ws.close();
         }
-        conn = { ws, code: room.code, playerId: player?.id ?? null, claimed: !!player && player.token !== msg.token, alive: true, budget: 30 };
-        conns.add(conn);
-        if (player) presence(room, player.id, true, ctx());
-        // Shows from before accounts were recorded join their host's list when the host comes back.
-        if (player && player.id === room.hostId && !room.account) {
-          void options.account(req).then((account) => {
-            if (!account || room.account) return;
-            room.account = account;
-            store.save(room.code);
-          }).catch(() => {});
+        if (!player) {
+          // The big screen is the host's alone: it says nothing about the show until we know it is them.
+          asking = true;
+          void account.then((id) => {
+            asking = false;
+            if (ws.readyState !== 1) return;
+            if (id && id === room.account && store.rooms.get(room.code) === room) return enter(room, null, false);
+            send(ws, { type: 'gone', reason: 'private' });
+            ws.close();
+          });
+          return;
         }
-        ws.ping();
-        return changed(room);
+        enter(room, player.id, player.token !== msg.token);
+        // Shows from before accounts were recorded join their host's list when the host comes back.
+        if (player.id === room.hostId && !room.account) {
+          void account.then((id) => {
+            if (!id || room.account) return;
+            room.account = id;
+            store.save(room.code);
+          });
+        }
+        return;
       }
 
       const room = store.rooms.get(conn.code);
-      if (!room || !conn.playerId) return;
-      if (--conn.budget < 0) return; // flood protection, refilled by the heartbeat
+      if (!room) return;
+      // The big screen has no player of its own: it may only steer the show, never answer in it.
+      const actor = conn.playerId ?? (conn.runs && SCREEN_ACTIONS.has(msg.type) ? room.hostId : null);
+      // Flood protection, refilled by the heartbeat.
+      if ((msg.type === 'react' ? --conn.reacts : --conn.budget) < 0) return;
+      if (msg.type === 'ping') return send(ws, { type: 'beat' });
+      if (!actor) return;
+      if (typeof msg.turn === 'number' && msg.turn !== (room.turn ?? 0) && STEP_ACTIONS.has(msg.type)) {
+        // The show moved on while this tap was on its way.
+        if (ANSWERS.has(msg.type)) send(ws, { type: 'error', message: 'Too late!' });
+        return;
+      }
 
-      if (msg.type === 'react') {
+      if (msg.type === 'react' && conn.playerId) {
         if (!(REACTIONS as readonly string[]).includes(msg.emoji)) return;
         for (const c of conns) if (c.code === room.code) send(c.ws, { type: 'react', playerId: conn.playerId, emoji: msg.emoji });
         return;
       }
       try {
         const photos = msg.type === 'kick' ? room.stories.map((s) => s.photo) : [];
-        const error = act(room, conn.playerId, msg as Action, ctx());
+        const error = act(room, actor, msg as Action, ctx());
         // Don't keep a removed player's photos around.
         for (const photo of photos) {
           if (!room.stories.some((s) => s.photo === photo) && !inUse(room, photo)) store.deletePhoto(photo);
@@ -420,15 +501,7 @@ export function createApp(options: AppOptions) {
       const room = store.rooms.get(conn.code);
       const { playerId } = conn;
       if (!room || !playerId) return;
-      const key = `${room.code}:${playerId}`;
-      clearTimeout(leaving.get(key));
-      leaving.set(key, setTimeout(() => {
-        leaving.delete(key);
-        // Reconnected, or still here in another tab.
-        if ([...conns].some((c) => c.code === room.code && c.playerId === playerId)) return;
-        presence(room, playerId, false, ctx());
-        changed(room);
-      }, OFFLINE_GRACE_MS));
+      if (!connected(room, playerId)) expectBack(room, playerId, OFFLINE_GRACE_MS);
     });
   });
 
@@ -437,10 +510,13 @@ export function createApp(options: AppOptions) {
     beats++;
     for (const c of conns) {
       c.budget = 30;
+      c.reacts = 6;
       if (beats % 5 !== 0) continue;
       if (!c.alive) { c.ws.terminate(); continue; }
       c.alive = false;
       c.ws.ping();
+      // Pages can't see pings, so give them something they can.
+      send(c.ws, { type: 'beat' });
     }
   }, 1000);
 
@@ -453,7 +529,7 @@ export function createApp(options: AppOptions) {
     for (const c of conns) c.ws.terminate();
     conns.clear();
     wss.close();
-    store.flush();
+    store.close();
   }
 
   return {

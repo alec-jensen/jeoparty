@@ -1,15 +1,16 @@
 // What each person is allowed to see. This file is the secrecy boundary:
 // authorship and other people's stories never leave the server early.
+import { REDACTED } from '../shared/types.ts';
 import type { ActKind, ActView, Award, RecapItem, View } from '../shared/types.ts';
-import { bestStory, clueValue, currentAct, finalMax, isDone } from './engine.ts';
+import { bestStory, clueValue, currentAct, finalMax, isDone, onTrial, setStyle, setTarget } from './engine.ts';
 import { preview } from './planner.ts';
 import type { Player, Room, Show } from './room.ts';
 
 const ACTS: Record<ActKind, { title: string; blurb: string }> = {
-  board: { title: 'The Board', blurb: 'Pick a tile. Accuse someone from the lineup. Faster is richer.' },
-  speed: { title: 'Speed Trial', blurb: 'Rapid fire. Gut instinct only. Answers come out at the end.' },
-  match: { title: 'The Pin-Up', blurb: 'Four confessions, four culprits. Pin each one on the right person.' },
-  final: { title: 'The Verdict', blurb: 'Bet first. Then see the last confession.' },
+  board: { title: 'The Board', blurb: 'Pick a tile. You never know what it will ask. Faster is richer.' },
+  speed: { title: 'Speed Trial', blurb: 'Rapid fire. Gut instinct only. If your name comes up, keep a straight face.' },
+  match: { title: 'The Pin-Up', blurb: 'Four confessions at a time. Work out who belongs to what.' },
+  final: { title: 'The Verdict', blurb: 'Bet first. The last confession comes out a few words at a time, and nerve pays.' },
 };
 
 export function awards(room: Room): Award[] {
@@ -46,7 +47,7 @@ function recapItem(show: Show, h: Show['history'][number]): RecapItem {
   };
 }
 
-export function viewFor(room: Room, viewerId: string | null, now: number, claimed = false): View {
+export function viewFor(room: Room, viewerId: string | null, now: number, claimed = false, canRun = false): View {
   const me = room.players.find((p) => p.id === viewerId) ?? null;
   const show = room.show;
   const phase = room.phase;
@@ -56,7 +57,10 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
     serverNow: now,
     code: room.code,
     phase,
+    turn: room.turn ?? 0,
+    open: !!room.open || phase !== 'lobby',
     paused: room.paused,
+    waiting: !!room.waiting,
     deadline: room.deadline,
     duration: room.duration,
     settings: room.settings,
@@ -67,10 +71,11 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
       storyCount: room.stories.filter((s) => s.authorId === p.id).length,
       done: isDone(room, p),
     })),
+    canRun,
     me: me ? { id: me.id, isHost: me.id === room.hostId, allIns: me.allIns, claimed, stories: claimed ? [] : room.stories.filter((s) => s.authorId === me.id) } : null,
     storyTotal: room.stories.length,
     plan: phase === 'lobby' ? preview(room) : null,
-    act: null, board: null, pickerId: show?.pickerId ?? null, clue: null, result: null, rapsheet: null,
+    act: null, board: null, pickerId: show?.pickerId ?? null, bluff: null, clue: null, result: null, rapsheet: null,
     match: null, matchReveal: null, wager: null, vote: null, awards: null, recap: null, bestStory: null,
   };
   if (!show) return view;
@@ -88,13 +93,27 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
     };
   }
 
+  const redact = (c: { text: string; blank?: string | null }) => (c.blank ? c.text.split(c.blank).join(REDACTED) : c.text);
+
+  if (phase === 'bluff' && show.current) {
+    const c = show.clues[show.current]!;
+    const bluffs = show.bluffs?.[c.id] ?? {};
+    view.bluff = {
+      id: c.id, category: c.category, value: clueValue(c), special: c.special, text: redact(c), photo: c.photo,
+      mine: me ? (bluffs[me.id] ?? null) : null, isMine: !!me && c.authorId === me.id, doneIds: Object.keys(bluffs),
+    };
+  }
+
   if (phase === 'clue' && show.current) {
     const c = show.clues[show.current]!;
     const guesses = show.guesses[c.id] ?? {};
     const mine = me ? guesses[me.id] : undefined;
     view.clue = {
       id: c.id, category: c.category, value: act?.kind === 'board' ? clueValue(c) : c.value, special: c.special,
-      text: c.text, photo: c.photo, suspects: c.suspects,
+      style: c.style ?? 'who', accusedId: c.accusedId ?? null, onTrialIds: onTrial(c),
+      options: c.style === 'redacted' ? c.options!.map((o) => ({ id: o.id, text: o.text, mine: !!me && o.byIds.includes(me.id) })) : null,
+      // With only the photo to go on, the words stay on the server until the answer.
+      text: c.style === 'evidence' ? '' : c.style === 'redacted' ? redact(c) : c.text, photo: c.photo, suspects: c.suspects,
       number: act?.kind === 'speed' ? act.index + 1 : 0, of: act?.kind === 'speed' ? act.clueIds.length : 0,
       answeredIds: Object.keys(guesses), myPick: mine?.pick ?? null, myAllIn: mine?.allIn ?? false,
       isMine: !!me && c.authorId === me.id,
@@ -112,6 +131,7 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
     const picks = me ? (show.matchPicks[me.id] ?? {}) : {};
     if (phase === 'match') {
       view.match = {
+        style: setStyle(show), targetId: setTarget(show), myChoice: (me && show.chosen?.[me.id]) ?? [],
         stories: set.map((id) => {
           const c = show.clues[id]!;
           return { id, category: c.category, text: c.text, photo: c.photo, mine: !!me && c.authorId === me.id };
@@ -119,12 +139,15 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
         suspects, myPicks: picks, doneIds: Object.keys(show.matchDone),
       };
     } else {
+      const opened = new Set((show.order ?? set).slice(0, show.step));
       view.matchReveal = {
-        items: set.map((id, i) => {
+        style: setStyle(show), targetId: setTarget(show), myChoice: (me && show.chosen?.[me.id]) ?? [],
+        sweptIds: show.step === set.length ? (show.swept ?? []) : [],
+        items: set.map((id) => {
           const c = show.clues[id]!;
-          const open = i < show.step;
+          const open = opened.has(id);
           return {
-            id, text: c.text, photo: c.photo, authorId: open ? c.authorId : null,
+            id, text: c.text, photo: c.photo, open, authorId: open ? c.authorId : null,
             correctIds: open ? Object.entries(show.guesses[id] ?? {}).filter(([p, g]) => p !== c.authorId && g.pick === c.authorId).map(([p]) => p) : [],
             myPick: picks[id] ?? null,
           };

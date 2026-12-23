@@ -1,107 +1,236 @@
 import { BASE } from './base.ts';
-// The in-game phone screen. It shows everything needed to play, so a TV is optional.
-import { useEffect, useState } from 'preact/hooks';
+// The in-game phone screen. It shows everything needed to play, so a TV is optional, and it always
+// fits the screen it is on: what doesn't shrink is dealt out one card at a time. Nothing scrolls.
+import type { ComponentChildren } from 'preact';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { haptic } from '../../src/scripts/haptics.ts';
-import { BEST_STORY_BONUS, REACTIONS, type View } from '../shared/types.ts';
+import { ALIENS, alienPicture } from '../shared/aliens.ts';
+import { BEST_STORY_BONUS, CHOICES, FINALE, MAX_BLANK_CHARS, REACTIONS, type View } from '../shared/types.ts';
 import { useCountdown, type Room } from './lib.ts';
 import { sfx, useCues, useTicks } from './sound.ts';
 import { stage, useScene, type Scene3D } from './stage.tsx';
 import {
-  Avatar, AwardCards, byId, Leaderboard, pts, ranked, Receipt, RecapList, signed, Timer, Toggles,
-  Unmask, useImpact, useSuspense,
+  answerLine, Avatar, AwardCards, byId, DoubledDown, Leaderboard, Pager, pts, ranked, Receipt, RecapList, Restored, signed, SlowText,
+  taking, Timer, Toggles, useImpact, useReveal,
 } from './ui.tsx';
 
-function Lineup({ view, suspects, picked, onPick }: { view: View; suspects: string[]; picked: string | null; onPick: (id: string) => void }) {
+/** The parts of a phone screen: what you read, which shrinks to fit, and what you tap, which stays put. */
+function Card({ fit, children, foot }: { fit: string; children: ComponentChildren; foot?: ComponentChildren }) {
+  const read = useRef<HTMLDivElement>(null);
+  const tap = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = read.current!;
+    const settle = () => {
+      const body = el.parentElement!;
+      const size = { read: 1, tap: 1 };
+      const apply = () => {
+        el.style.setProperty('--fit', size.read.toFixed(2));
+        tap.current?.style.setProperty('--tap', size.tap.toFixed(2));
+      };
+      apply();
+      // First the story gets a little smaller, then the buttons, and only then does the story get really small.
+      while (el.scrollHeight > el.clientHeight + 1 || body.scrollHeight > body.clientHeight + 1) {
+        if (size.read > 0.72) size.read -= 0.04;
+        else if (size.tap > 0.66) size.tap -= 0.04;
+        else if (size.read > 0.3) size.read -= 0.04;
+        else if (size.tap > 0.5) size.tap -= 0.04;
+        else break;
+        apply();
+      }
+    };
+    settle();
+    el.addEventListener('load', settle, true);
+    addEventListener('resize', settle);
+    void document.fonts?.ready.then(settle);
+    // Notes come and go above the buttons.
+    const watch = new ResizeObserver(settle);
+    if (tap.current) for (const child of tap.current.children) watch.observe(child);
+    return () => {
+      watch.disconnect();
+      el.removeEventListener('load', settle, true);
+      removeEventListener('resize', settle);
+    };
+  }, [fit]);
   return (
-    <div class="lineup">
-      {suspects.map((id, i) => {
-        const p = byId(view, id);
-        if (!p) return null;
-        const self = id === view.me!.id;
-        return (
-          <button
-            key={id}
-            class={`suspect tilt${picked === id ? ' picked' : ''}`}
-            style={{ '--i': i }}
-            disabled={self || !!picked}
-            onClick={() => { sfx.lock(); onPick(id); }}
-          >
-            <Avatar player={p} size={52} />
-            <span>{self ? 'You' : p.name}</span>
-          </button>
-        );
-      })}
-    </div>
+    <>
+      <div class="play-read" ref={read}>{children}</div>
+      {foot && <div class="play-tap" ref={tap}>{foot}</div>}
+    </>
   );
+}
+
+/** A story as it appears on a question, whatever the style. */
+function Question({ view, room }: { view: View; room: Room }) {
+  const clue = view.clue!;
+  return (
+    <Receipt
+      category={clue.number ? `${clue.category} · ${clue.number}/${clue.of}` : clue.category}
+      value={clue.special ? `⚡ ${pts(clue.value)}` : pts(clue.value)}
+      text={clue.style === 'slow' ? <SlowText view={view} skew={room.skew} text={clue.text} /> : clue.text}
+      photo={clue.photo}
+    />
+  );
+}
+
+export function heading(view: View): string {
+  const clue = view.clue!;
+  const accused = byId(view, clue.accusedId)?.name ?? 'they';
+  switch (clue.style) {
+    case 'evidence': return clue.photo ? 'Whose is this?' : 'Who did this?';
+    case 'redacted': return 'What’s under the ink?';
+    case 'verdict': return `Did ${accused} do it?`;
+    case 'versus': return 'Which one did it?';
+    default: return 'Who did this?';
+  }
 }
 
 function Guessing({ view, room }: { view: View; room: Room }) {
-  const [allIn, setAllIn] = useState(false);
+  const [double, setDouble] = useState(false);
   const clue = view.clue!;
-  const value = pts(clue.value);
+  const me = view.me!;
+  const send = (pick: string) => { sfx.lock(); room.send({ type: 'guess', pick, allIn: double }); };
+  const picked = clue.myPick;
+  const trial = clue.onTrialIds.includes(me.id);
+  const accused = byId(view, clue.accusedId);
+
+  let answers: ComponentChildren;
+  if (trial) {
+    answers = <div class="on-trial"><Avatar player={byId(view, me.id)!} size="calc(84px * var(--tap, 1))" /><h2>You're on trial.</h2><p>Look innocent. Everyone else is deciding{clue.isMine ? '' : ', and it pays if you fool them'}.</p></div>;
+  } else if (clue.style === 'verdict') {
+    answers = (
+      <div class="two">
+        {(['guilty', 'innocent'] as const).map((k) => <button key={k} class={`big ${k}${picked === k ? ' picked' : ''}`} disabled={!!picked} onClick={() => send(k)}>{k === 'guilty' ? '🔨 Guilty' : '😇 Innocent'}</button>)}
+      </div>
+    );
+  } else if (clue.options) {
+    answers = (
+      <div class="options">
+        {clue.options.map((o) => <button key={o.id} class={picked === o.id ? 'picked' : ''} disabled={!!picked || o.mine} onClick={() => send(o.id)}>{o.text}{o.mine && <small>your fake</small>}</button>)}
+      </div>
+    );
+  } else {
+    answers = (
+      <div class={`lineup n${clue.suspects.length}`}>
+        {clue.suspects.map((id, i) => {
+          const p = byId(view, id);
+          return p && (
+            <button key={id} class={`suspect${picked === id ? ' picked' : ''}`} style={{ '--i': i }} disabled={id === me.id || !!picked} onClick={() => send(id)}>
+              <Avatar player={p} size={`calc(${clue.suspects.length > 6 ? 40 : 52}px * var(--tap, 1))`} />
+              <span>{id === me.id ? 'You' : p.name}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+  const canDouble = view.act?.kind === 'board' && me.allIns > 0 && !picked && !trial && !clue.isMine;
   return (
-    <>
-      <Receipt
-        category={view.act?.kind === 'speed' ? `${clue.category} · ${clue.number}/${clue.of}` : clue.category}
-        value={clue.special ? `⚡ ${value}` : value}
-        text={clue.text}
-        photo={clue.photo}
-      />
-      <Timer view={view} skew={room.skew} />
-      {clue.isMine && <div class="banner pink">🤫 This one's yours. Frame somebody.</div>}
-      {view.act?.kind === 'board' && view.me!.allIns > 0 && !clue.myPick && (
-        <button class={allIn ? 'allin on' : 'allin'} aria-pressed={allIn} onClick={() => { sfx.coins(); setAllIn(!allIn); }}>
-          💰 All in <small>double if right, −{value} if wrong · {view.me!.allIns} left</small>
-        </button>
-      )}
-      <h2 class="center">{clue.myPick ? `Locked. ${clue.answeredIds.length}/${view.players.length} in` : 'Who did this?'}</h2>
-      <Lineup view={view} suspects={clue.suspects} picked={clue.myPick} onPick={(pick) => room.send({ type: 'guess', pick, allIn })} />
-    </>
+    <Card fit={`${clue.id}${!!picked}`} foot={
+      <>
+        {clue.isMine && !trial && <div class="banner pink">🤫 This one's yours. {clue.style === 'verdict' || clue.style === 'redacted' ? 'Pick anything, to blend in.' : 'Frame somebody.'}</div>}
+        {canDouble && (
+          <button class={double ? 'allin on' : 'allin'} aria-pressed={double} onClick={() => { sfx.coins(); setDouble(!double); }}>
+            💰 Double down <small>×2 if right, −{pts(clue.value)} if wrong · {me.allIns} left</small>
+          </button>
+        )}
+        {!trial && <h2 class="center">{picked ? `Locked. ${clue.answeredIds.length}/${taking(view, clue.answeredIds) - clue.onTrialIds.filter((id) => byId(view, id)?.online).length} in` : heading(view)}</h2>}
+        {accused && !trial && <div class="accused"><Avatar player={accused} size="calc(64px * var(--tap, 1))" /><b>{accused.name}</b></div>}
+        {answers}
+      </>
+    }>
+      <Question view={view} room={room} />
+    </Card>
   );
 }
+
+function Bluffing({ view, room }: { view: View; room: Room }) {
+  const [text, setText] = useState('');
+  const bluff = view.bluff!;
+  return (
+    <Card fit={`${bluff.id}${!!bluff.mine}`} foot={bluff.mine ? (
+      <div class="panel center"><h2>“{bluff.mine}”</h2><p class="muted">Let's see who falls for it. {bluff.doneIds.length}/{taking(view, bluff.doneIds)} in.</p></div>
+    ) : (
+      <form class="stack" onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; sfx.lock(); room.send({ type: 'bluff', text }); }}>
+        <p class="center">{bluff.isMine ? '🤫 This one’s yours. Write a fake to throw them off.' : 'Make up what’s under the ink. You score when people believe you.'}</p>
+        <input value={text} onInput={(e) => setText(e.currentTarget.value)} maxLength={MAX_BLANK_CHARS} placeholder="Something believable" aria-label="Your fake" autoComplete="off" enterKeyHint="send" />
+        <button class="cta" disabled={!text.trim()}>Slip it in</button>
+      </form>
+    )}>
+      <Receipt category={bluff.category} value={bluff.special ? `⚡ ${pts(bluff.value)}` : pts(bluff.value)} text={bluff.text} photo={bluff.photo} />
+    </Card>
+  );
+}
+
+export const SET_TITLES = {
+  match: () => 'Pin each story on the right person',
+  rapsheet: (name: string) => `Which one is ${name}’s?`,
+  twice: () => 'Two are by the same person. Which two?',
+};
 
 function PinUp({ view, room }: { view: View; room: Room }) {
   const match = view.match!;
-  const done = match.doneIds.includes(view.me!.id);
-  const placed = Object.keys(match.myPicks).length;
+  const me = view.me!.id;
+  const [at, setAt] = useState(0);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const want = CHOICES[match.style];
+  const target = byId(view, match.targetId);
+  // Your own story isn't a question, so it isn't here: you'd only run out of people to pin.
+  const stories = want ? match.stories : match.stories.filter((s) => !s.mine);
+  const count = `${match.doneIds.length}/${taking(view, match.doneIds) - (target?.online && !match.doneIds.includes(target.id) ? 1 : 0)} finished`;
+
+  if (match.targetId === me) return <div class="on-trial"><Avatar player={target!} size={110} /><h2>They're looking for yours.</h2><p>One of the four is your story. Keep a straight face.</p><p class="muted">{count}</p></div>;
+  if (match.doneIds.includes(me)) return <div class="on-trial"><h1>Pinned.</h1><p class="muted">{count}</p></div>;
+
+  const placed = stories.filter((s) => match.myPicks[s.id]).length;
+  const pin = (storyId: string, pick: string) => {
+    sfx.select();
+    room.send({ type: 'match', storyId, pick });
+    // On to the next one still to do.
+    const next = stories.findIndex((s, i) => i !== at && s.id !== storyId && !match.myPicks[s.id]);
+    if (next >= 0 && !match.myPicks[storyId]) setTimeout(() => setAt(next), 260);
+  };
+  const toggle = (id: string) => {
+    sfx.select();
+    setChosen((all) => (all.includes(id) ? all.filter((c) => c !== id) : [...all, id].slice(-want)));
+  };
   return (
     <>
-      <Timer view={view} skew={room.skew} />
-      {done ? (
-        <div class="panel center"><h2>Pinned.</h2><p class="muted">{match.doneIds.length}/{view.players.length} finished</p></div>
-      ) : (
-        <>
-          <h2 class="center">Pin each story on someone</h2>
-          {match.stories.map((s, i) => (
-            <Receipt key={s.id} category={s.category} value={`#${i + 1}`} text={s.text} photo={s.photo}>
-              {s.mine && <div class="banner pink">🤫 Yours. Pin someone else to stay hidden.</div>}
-              <div class="pins">
-                {match.suspects.map((id) => {
-                  const p = byId(view, id);
-                  if (!p) return null;
-                  return (
-                    <button
-                      key={id}
-                      class={match.myPicks[s.id] === id ? 'pin on' : 'pin'}
-                      aria-pressed={match.myPicks[s.id] === id}
-                      disabled={id === view.me!.id}
-                      onClick={() => { sfx.select(); room.send({ type: 'match', storyId: s.id, pick: id }); }}
-                    >
-                      <Avatar player={p} size={34} />
-                      <span>{id === view.me!.id ? 'You' : p.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </Receipt>
-          ))}
-          <button class="cta" disabled={!placed} onClick={() => { sfx.lock(); room.send({ type: 'matchDone' }); }}>Lock in {placed} of {match.stories.length}</button>
-        </>
-      )}
+      <h2 class="center">{SET_TITLES[match.style](target?.name ?? 'theirs')}</h2>
+      <Pager at={at} onTurn={setAt} pages={stories.map((s, i) => (
+        <Receipt key={s.id} category={s.category} value={`${i + 1} of ${stories.length}`} text={s.text} photo={s.photo}>
+          {s.mine && <div class="banner pink">🤫 This one’s yours.</div>}
+        </Receipt>
+      ))} />
+      <div class="play-tap">
+        {want ? (
+          <>
+            <button class={chosen.includes(stories[at]!.id) ? 'big picked' : 'big'} aria-pressed={chosen.includes(stories[at]!.id)} onClick={() => toggle(stories[at]!.id)}>{chosen.includes(stories[at]!.id) ? '✓ Picked' : 'Pick this one'}</button>
+            <button class="cta" disabled={chosen.length !== want} onClick={() => { sfx.lock(); room.send({ type: 'choose', storyIds: chosen }); }}>Lock in {chosen.length} of {want}</button>
+          </>
+        ) : (
+          <>
+            <div class="pins">
+              {match.suspects.filter((id) => id !== me).map((id) => {
+                const p = byId(view, id);
+                const on = match.myPicks[stories[at]!.id] === id;
+                const elsewhere = !on && Object.values(match.myPicks).includes(id);
+                return p && (
+                  <button key={id} class={on ? 'pin on' : elsewhere ? 'pin used' : 'pin'} aria-pressed={on} onClick={() => pin(stories[at]!.id, id)}>
+                    <Avatar player={p} size={48} />
+                    <span>{p.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button class="cta" disabled={!placed} onClick={() => { sfx.lock(); room.send({ type: 'matchDone' }); }}>Lock in {placed} of {stories.length}</button>
+          </>
+        )}
+      </div>
     </>
   );
 }
 
+/** On the big screen: all four at once. */
 export function PinReveal({ view }: { view: View }) {
   const reveal = view.matchReveal!;
   useEffect(() => {
@@ -109,25 +238,56 @@ export function PinReveal({ view }: { view: View }) {
     sfx.stamp();
     stage.shake();
     if (reveal.step === reveal.items.length) stage.burst('confetti');
+    if (reveal.sweptIds.length) sfx.perfect();
   }, [reveal.step]);
+  return <div class="pin-reveal">{reveal.items.map((item) => <Pinned key={item.id} view={view} item={item} />)}</div>;
+}
+
+/** The same on a phone: one story at a time, following along as they are unsealed. */
+function PinResult({ view }: { view: View }) {
+  const reveal = view.matchReveal!;
+  const [at, setAt] = useState(0);
+  const me = view.me!.id;
+  const open = reveal.items.map((i) => i.open);
+  const opened = open.join();
+  useEffect(() => {
+    if (!reveal.step) return;
+    sfx.stamp();
+    if (reveal.sweptIds.includes(me)) sfx.perfect();
+  }, [reveal.step]);
+  const [seen, setSeen] = useState('');
+  useEffect(() => {
+    const before = seen ? seen.split(',') : [];
+    const fresh = open.findIndex((o, i) => o && before[i] !== 'true');
+    if (fresh >= 0) setAt(fresh);
+    setSeen(opened);
+  }, [opened]);
+  const gain = reveal.gains[me] ?? 0;
+  const done = reveal.step === reveal.items.length;
   return (
-    <div class="pin-reveal">
-      {reveal.items.map((item) => {
-        const author = byId(view, item.authorId);
-        const right = author && item.myPick === author.id;
-        return (
-          <Receipt key={item.id} category={author ? 'Solved' : 'Sealed'} text={item.text} photo={item.photo} stamp={author ? author.name : undefined}>
-            {author && (
-              <footer>
-                <Avatar player={author} size={34} />
-                <span>{item.correctIds.length ? `${item.correctIds.length} got it` : 'Fooled everyone'}</span>
-                {view.me && item.myPick && author.id !== view.me.id && <b class={right ? 'good' : 'neg'}>{right ? '✓ you' : '✕ you'}</b>}
-              </footer>
-            )}
-          </Receipt>
-        );
-      })}
-    </div>
+    <>
+      <h2 class="center">{!reveal.step ? 'Unsealing…' : reveal.sweptIds.includes(me) ? `🎉 Perfect! ${signed(gain)}` : reveal.style !== 'match' && !done ? 'And the ones left are…' : `You made ${signed(gain)}`}</h2>
+      <Pager at={at} onTurn={setAt} pages={reveal.items.map((item) => <Pinned key={item.id} view={view} item={item} />)} />
+    </>
+  );
+}
+
+function Pinned({ view, item }: { view: View; item: NonNullable<View['matchReveal']>['items'][number] }) {
+  const reveal = view.matchReveal!;
+  const author = byId(view, item.authorId);
+  const picked = reveal.style === 'match' ? !!item.myPick : reveal.myChoice.includes(item.id);
+  const wanted = reveal.style === 'rapsheet' ? item.authorId === reveal.targetId : reveal.items.some((o) => o.id !== item.id && o.authorId && o.authorId === item.authorId);
+  const right = reveal.style === 'match' ? item.myPick === item.authorId : wanted;
+  return (
+    <Receipt category={author ? 'Solved' : 'Sealed'} text={item.text} photo={item.photo} stamp={author ? author.name : undefined}>
+      {author && (
+        <footer>
+          <Avatar player={author} size={34} />
+          <span>{reveal.style === 'match' ? (item.correctIds.length ? `${item.correctIds.length} got it` : 'Fooled everyone') : wanted ? 'This was it' : ''}</span>
+          {view.me && picked && author.id !== view.me.id && <b class={right ? 'good' : 'neg'}>{right ? '✓ you' : '✕ you'}</b>}
+        </footer>
+      )}
+    </Receipt>
   );
 }
 
@@ -135,38 +295,37 @@ function Wager({ view, room }: { view: View; room: Room }) {
   const wager = view.wager!;
   const [amount, setAmount] = useState(Math.round(wager.max / 2));
   return (
-    <>
+    <Card fit={`wager${wager.mine !== null}`} foot={wager.mine !== null ? (
+      <p class="center">You bet <b>{pts(wager.mine)}</b>. {wager.doneIds.length}/{taking(view, wager.doneIds)} in.</p>
+    ) : (
+      <form class="panel stack center" onSubmit={(e) => { e.preventDefault(); sfx.coins(); room.send({ type: 'wager', amount }); }}>
+        <div class="wager-amount">{pts(amount)}</div>
+        <input type="range" min={0} max={wager.max} step={10} value={amount} onInput={(e) => { setAmount(Number(e.currentTarget.value)); sfx.tick(); haptic('tick'); }} aria-label="Wager" />
+        <div class="row">
+          <button type="button" onClick={() => setAmount(0)}>Chicken (0)</button>
+          <button type="button" onClick={() => { sfx.coins(); setAmount(wager.max); }}>💰 Everything</button>
+        </div>
+        <button class="cta">Lock my bet</button>
+      </form>
+    )}>
       <div class="panel center stack">
         <div class="eyebrow">The last confession is filed under</div>
         <h1>{wager.category}</h1>
+        <p class="muted">It comes out a few words at a time. Lock in early and your bet pays up to double.</p>
       </div>
-      <Timer view={view} skew={room.skew} />
-      {wager.mine !== null ? (
-        <p class="center">You bet <b>{pts(wager.mine)}</b>. {wager.doneIds.length}/{view.players.length} in.</p>
-      ) : (
-        <form class="panel stack center" onSubmit={(e) => { e.preventDefault(); sfx.coins(); room.send({ type: 'wager', amount }); }}>
-          <div class="wager-amount">{pts(amount)}</div>
-          <input type="range" min={0} max={wager.max} step={10} value={amount} onInput={(e) => { setAmount(Number(e.currentTarget.value)); sfx.tick(); haptic('tick'); }} aria-label="Wager" />
-          <div class="row">
-            <button type="button" onClick={() => setAmount(0)}>Chicken (0)</button>
-            <button type="button" onClick={() => { sfx.coins(); setAmount(wager.max); }}>💰 Everything</button>
-          </div>
-          <button class="cta">Lock my bet</button>
-        </form>
-      )}
-    </>
+    </Card>
   );
 }
 
-export function VoteCards({ view, onVote }: { view: View; onVote?: (id: string) => void }) {
+/** On the big screen: every story up for the vote. */
+export function VoteCards({ view }: { view: View }) {
   const vote = view.vote!;
   return (
     <div class="vote-grid">
       {vote.items.map((item, i) => {
         const author = byId(view, item.authorId);
-        const mine = item.authorId === view.me?.id;
         return (
-          <button key={item.id} class={`vote-card tilt${vote.myVote === item.id ? ' on' : ''}`} style={{ '--i': i }} disabled={!onVote || mine} onClick={() => onVote?.(item.id)}>
+          <button key={item.id} class={`vote-card tilt${vote.myVote === item.id ? ' on' : ''}`} style={{ '--i': i }} disabled>
             <p>{item.text}</p>
             {item.photo && <img src={`${BASE}/uploads/${item.photo}`} alt="" />}
             <span>{author && <Avatar player={author} size={24} />} {author?.name}{vote.myVote === item.id && ' · ♥ your pick'}</span>
@@ -177,32 +336,121 @@ export function VoteCards({ view, onVote }: { view: View; onVote?: (id: string) 
   );
 }
 
-function HostBar({ view, room }: { view: View; room: Room }) {
-  const [open, setOpen] = useState(false);
-  const reveals = ['reveal', 'rapsheet', 'match_reveal'].includes(view.phase);
+function Voting({ view, room }: { view: View; room: Room }) {
+  const vote = view.vote!;
+  const [at, setAt] = useState(0);
+  const item = vote.items[Math.min(at, vote.items.length - 1)]!;
+  const mine = item.authorId === view.me!.id;
+  const on = vote.myVote === item.id;
   return (
-    <nav class="hostbar" aria-label="Host controls">
-      {open && (
-        <div class="hostpanel panel stack">
-          {ranked(view).map((p) => (
-            <div class="row" key={p.id}>
-              <span class="grow">{p.name} · {pts(p.score)}{!p.online && ' (away)'}</span>
-              <button class="tiny" onClick={() => room.send({ type: 'adjust', playerId: p.id, delta: -100 })}>−100</button>
-              <button class="tiny" onClick={() => room.send({ type: 'adjust', playerId: p.id, delta: 100 })}>+100</button>
-              {p.id !== view.me!.id && <button class="tiny" aria-label={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}?`) && room.send({ type: 'kick', playerId: p.id })}>✕</button>}
-            </div>
-          ))}
-          <a class="button" href={`${BASE}/tv/${view.code}`} target="_blank" rel="noreferrer">📺 Open big screen</a>
-          <button onClick={() => confirm('End the show now?') && room.send({ type: 'end' })}>End the show</button>
+    <>
+      <h2 class="center">Story of the night <small class="muted">+{BEST_STORY_BONUS}</small></h2>
+      <Pager at={at} onTurn={setAt} pages={vote.items.map((v) => {
+        const author = byId(view, v.authorId);
+        return <Receipt key={v.id} category={author?.name ?? ''} text={v.text} photo={v.photo}>{author && <footer><Avatar player={author} size={34} /><b>{author.name}</b></footer>}</Receipt>;
+      })} />
+      <div class="play-tap">
+        <button class={on ? 'cta big picked' : 'cta big'} disabled={mine} onClick={() => { sfx.coins(); room.send({ type: 'vote', storyId: item.id }); }}>{mine ? 'This one’s yours' : on ? '♥ Your pick' : '♥ Vote for this one'}</button>
+      </div>
+    </>
+  );
+}
+
+/** What just happened, from where you're sitting. */
+function Verdict({ view, room }: { view: View; room: Room }) {
+  const result = view.result!;
+  const me = view.me!;
+  const reveal = useReveal(view, room.skew);
+  const shown = reveal.stage === 'shown';
+  useImpact(result, shown, false);
+  const row = result.rows.find((r) => r.playerId === me.id);
+  const author = byId(view, result.authorId)!;
+  // Being unmasked beats your own guess.
+  useEffect(() => {
+    if (!shown) return;
+    if (result.authorId === me.id) haptic('exposed');
+    else if (!row?.pick) return;
+    else if (row.correct) sfx.correct();
+    else sfx.wrong();
+  }, [shown]);
+  const holding = view.duration === 0;
+  const mine = result.authorId === me.id;
+  const word = !row ? null : !row.pick ? (row.delta > 0 ? `😈 They fell for it ${signed(row.delta)}` : null) : row.correct ? `✓ Nailed it ${signed(row.delta)}` : `✕ Wrong one ${row.delta ? signed(row.delta) : ''}`;
+  return (
+    <Card fit={`${result.id}${reveal.stage}${reveal.doubled.length}`} foot={shown && (
+      <>
+        {mine && (
+          <div class="row center">
+            {!holding && <button onClick={() => room.send({ type: 'hold' })}>✋ Hold the floor</button>}
+            <button class="cta" onClick={() => room.send({ type: 'next' })}>Done explaining</button>
+          </div>
+        )}
+        <Reacts room={room} />
+      </>
+    )}>
+      {view.rapsheet && <div class="eyebrow center">Rap sheet {view.rapsheet.number} of {view.rapsheet.of}</div>}
+      {reveal.stage === 'answers' && <div class="on-trial"><h1>Eyes on the big screen</h1><p>The room has spoken…</p></div>}
+      <DoubledDown view={view} reveal={reveal} />
+      {shown && (
+        <div class="outcome">
+          {word && <div class={row!.correct || row!.delta > 0 ? 'banner lime' : 'banner pink'}>{word}{row!.allIn && ' 💰'}</div>}
+          {answerLine(view, result) && <h2>{answerLine(view, result)}</h2>}
+          <Avatar player={author} size="calc(150px * var(--fit, 1))" />
+          <div class="culprit-name">{mine ? 'It was you' : author.name}</div>
+          {mine && <h2>Your turn. Explain yourself.</h2>}
+          {mine && result.authorDelta + result.frameBonus > 0 && <span class="pill lime">{signed(result.authorDelta + result.frameBonus)} for fooling people</span>}
+          <p class="quote"><Restored result={result} /></p>
         </div>
       )}
-      <button onClick={() => room.send({ type: 'pause' })}>{view.paused ? '▶ Resume' : '⏸'}</button>
-      {reveals && view.deadline !== null && <button onClick={() => room.send({ type: 'hold' })}>✋ Hold</button>}
-      {(reveals || view.phase === 'intro') && <button class="primary" onClick={() => room.send({ type: 'next' })}>Next ▶</button>}
-      {['board', 'clue', 'match', 'wager', 'vote'].includes(view.phase) && <button onClick={() => room.send({ type: 'revealNow' })}>⏭ Time's up</button>}
-      {view.phase === 'clue' && <button onClick={() => room.send({ type: 'skip' })}>Skip</button>}
-      <button aria-expanded={open} aria-label="More host controls" onClick={() => setOpen(!open)}>⋯</button>
-    </nav>
+    </Card>
+  );
+}
+
+function Reacts({ room }: { room: Room }) {
+  return (
+    <div class="react-bar">
+      {REACTIONS.map((emoji) => <button key={emoji} aria-label={`React ${emoji}`} onClick={() => room.send({ type: 'react', emoji })}>{emoji}</button>)}
+    </div>
+  );
+}
+
+const inBatches = <T,>(list: T[], size: number): T[][] => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+
+/** Nobody finds out from their phone who won. `live`: they were there when it ended. */
+function Results({ view, room, live }: { view: View; room: Room; live: boolean }) {
+  const [at, setAt] = useState(0);
+  const [told, setTold] = useState(!live);
+  useEffect(() => {
+    if (told) return;
+    const t = setTimeout(() => setTold(true), FINALE.winner);
+    return () => clearTimeout(t);
+  }, []);
+  const me = view.me!;
+  const all = ranked(view);
+  const winner = all[0]!;
+  const rank = all.findIndex((p) => p.id === me.id) + 1;
+  const self = byId(view, me.id)!;
+  if (!told) return <div class="on-trial"><h1>It’s over.</h1><p>Eyes on the big screen…</p></div>;
+  const pages = [
+    <div class="outcome">
+      <div class="eyebrow">You finished #{rank}</div>
+      <Avatar player={winner} size="calc(150px * var(--fit, 1))" />
+      <h1>{winner.id === me.id ? 'You win!' : `${winner.name} wins!`}</h1>
+      <p class="muted">You played as {ALIENS[self.face]?.name}, with {pts(self.score)}.</p>
+    </div>,
+    ...inBatches(all, 10).map((list, i) => <Leaderboard view={view} players={list} from={i * 10} focus={me.id} />),
+    ...(view.bestStory ? [<><h2 class="center">♥ Story of the night</h2><RecapList view={view} items={[view.bestStory]} /></>] : []),
+    ...inBatches(view.awards!, 4).map((list) => <AwardCards view={view} awards={list} />),
+    ...view.recap!.map((item) => <RecapList view={view} items={[item]} />),
+  ];
+  return (
+    <>
+      <Pager pages={pages} at={at} onTurn={setAt} />
+      <div class="play-tap">
+        {me.isHost ? <button class="cta" onClick={() => room.send({ type: 'rematch' })}>Run it back</button> : null}
+        <Reacts room={room} />
+      </div>
+    </>
   );
 }
 
@@ -217,47 +465,24 @@ function sceneFor(view: View): Scene3D {
 export function Play({ view, room }: { view: View; room: Room }) {
   const me = view.me!;
   const self = byId(view, me.id)!;
-  const result = view.result;
-  const revealed = useSuspense(result?.id ?? null, view.phase === 'rapsheet' ? 1400 : 2400, false);
+  const { result } = view;
+  const { stage: at } = useReveal(view, room.skew);
+  const live = useRef(false);
+  if (view.phase !== 'over') live.current = true;
   useCues(view, false);
-  useImpact(result, revealed, false);
   useScene(sceneFor(view));
   const left = useCountdown(view.deadline, room.skew);
-  useTicks(left, view.phase === 'clue' && !view.clue?.myPick, true);
-
-  // Personal verdict: a buzz and a jingle for right or wrong.
-  const row = result?.rows.find((r) => r.playerId === me.id);
-  useEffect(() => {
-    if (!revealed) return;
-    // Being unmasked beats your own guess.
-    if (result?.authorId === me.id) haptic('exposed');
-    else if (!row?.pick) return;
-    else if (row.correct) sfx.correct();
-    else sfx.wrong();
-  }, [revealed]);
+  const answering = view.phase === 'clue' && !view.clue!.myPick && !view.clue!.onTrialIds.includes(me.id);
+  useTicks(left, answering, true);
 
   // Don't let the header give the answer away during the drumroll.
-  const pending = result && !revealed ? (row?.delta ?? 0) + (result.authorId === me.id ? result.authorDelta + result.frameBonus : 0) : 0;
+  const row = result?.rows.find((r) => r.playerId === me.id);
+  const pending = result && at !== 'shown' ? (row?.delta ?? 0) + (result.authorId === me.id ? result.authorDelta + result.frameBonus : 0) : 0;
   const rank = ranked(view).findIndex((p) => p.id === me.id) + 1;
   const picker = byId(view, view.pickerId);
   const myPick = view.pickerId === me.id;
-  const reactions = (
-    <div class="react-bar">
-      {REACTIONS.map((emoji) => <button key={emoji} aria-label={`React ${emoji}`} onClick={() => room.send({ type: 'react', emoji })}>{emoji}</button>)}
-    </div>
-  );
-  const holding = view.deadline === null && !view.paused;
-  const tellIt = result && result.authorId === me.id && revealed && (
-    <div class="panel stack center">
-      <h2>Your turn. Explain yourself.</h2>
-      <div class="row">
-        {!holding && <button onClick={() => room.send({ type: 'hold' })}>✋ Hold the floor</button>}
-        <button class="cta" onClick={() => room.send({ type: 'next' })}>Done explaining</button>
-      </div>
-    </div>
-  );
 
-  let body;
+  let body: ComponentChildren;
   switch (view.phase) {
     case 'intro':
       body = (
@@ -271,9 +496,8 @@ export function Play({ view, room }: { view: View; room: Room }) {
     case 'board':
       body = (
         <>
-          <h2 class="center">{myPick ? '👉 Your pick' : `${picker?.name ?? 'Someone'} is picking…`}</h2>
-          <Timer view={view} skew={room.skew} />
-          <div class="tiles" style={{ gridTemplateColumns: `repeat(${view.board!.columns.length}, minmax(0, 1fr))` }}>
+          <div class="picker">{picker && <img src={alienPicture(picker.face, picker.color)} alt="" />}<h2>{myPick ? 'Your pick!' : `${picker?.name ?? 'Someone'} is picking…`}</h2></div>
+          <div class={myPick ? 'tiles mine' : 'tiles'} style={{ gridTemplateColumns: `repeat(${view.board!.columns.length}, minmax(0, 1fr))` }}>
             {view.board!.columns.map((col, x) => (
               <div class="column" key={x}>
                 <div class="column-title">{col.title}</div>
@@ -282,7 +506,7 @@ export function Play({ view, room }: { view: View; room: Room }) {
                     key={t.id}
                     class={t.used ? 'tile used' : 'tile'}
                     style={{ '--i': x + y }}
-                    disabled={t.used || !(myPick || me.isHost)}
+                    disabled={t.used || !myPick}
                     aria-label={`${col.title} for ${t.value}${t.used ? ', played' : ''}`}
                     onClick={() => room.send({ type: 'pick', tileId: t.id })}
                   >
@@ -292,95 +516,35 @@ export function Play({ view, room }: { view: View; room: Room }) {
               </div>
             ))}
           </div>
-          <Leaderboard view={view} limit={5} focus={me.id} />
         </>
       );
       break;
-    case 'clue':
-      body = <Guessing key={view.clue!.id} view={view} room={room} />;
-      break;
+    case 'bluff': body = <Bluffing key={view.bluff!.id} view={view} room={room} />; break;
+    case 'clue': body = <Guessing key={view.clue!.id} view={view} room={room} />; break;
     case 'reveal':
-    case 'rapsheet':
-      if (!result) body = <p class="center muted">Next one coming…</p>;
-      else {
-        body = (
-          <>
-            {view.rapsheet && <div class="eyebrow center">Rap sheet {view.rapsheet.number} of {view.rapsheet.of}</div>}
-            {revealed && row?.pick && <div class={row.correct ? 'banner lime' : 'banner pink'}>{row.correct ? `✓ Nailed it ${signed(row.delta)}` : `✕ Wrong one ${row.delta ? signed(row.delta) : ''}`}</div>}
-            <Unmask view={view} revealed={revealed} />
-            {tellIt}
-            {revealed && reactions}
-          </>
-        );
-      }
-      break;
-    case 'match':
-      body = <PinUp view={view} room={room} />;
-      break;
-    case 'match_reveal':
-      body = (
-        <>
-          <h2 class="center">{view.matchReveal!.step ? `You made ${signed(view.matchReveal!.gains[me.id] ?? 0)}` : 'Unsealing…'}</h2>
-          <PinReveal view={view} />
-          {reactions}
-        </>
-      );
-      break;
-    case 'wager':
-      body = <Wager view={view} room={room} />;
-      break;
-    case 'vote':
-      body = (
-        <>
-          <div class="center">
-            <h1>Story of the night</h1>
-            <p class="muted">Vote for your favourite. The winner gets {BEST_STORY_BONUS}.</p>
-          </div>
-          <Timer view={view} skew={room.skew} />
-          <VoteCards view={view} onVote={(storyId) => { sfx.coins(); room.send({ type: 'vote', storyId }); }} />
-        </>
-      );
-      break;
-    case 'over': {
-      const winner = ranked(view)[0]!;
-      body = (
-        <>
-          <div class="act-card">
-            <div class="eyebrow">You finished #{rank}</div>
-            <h1>{winner.id === me.id ? 'You win!' : `${winner.name} wins!`}</h1>
-          </div>
-          <Leaderboard view={view} focus={me.id} />
-          {view.bestStory && (
-            <>
-              <h2 class="center">♥ Story of the night</h2>
-              <RecapList view={view} items={[view.bestStory]} />
-            </>
-          )}
-          <AwardCards view={view} awards={view.awards!} />
-          <h2 class="center">The semester, unredacted</h2>
-          <RecapList view={view} items={view.recap!} />
-          {me.isHost ? <button class="cta huge" onClick={() => room.send({ type: 'rematch' })}>Run it back</button> : <p class="center muted">Thanks for playing.</p>}
-          {reactions}
-        </>
-      );
-      break;
-    }
+    case 'rapsheet': body = result ? <Verdict key={result.id} view={view} room={room} /> : <p class="center muted">Next one coming…</p>; break;
+    case 'match': body = <PinUp key={view.turn} view={view} room={room} />; break;
+    case 'match_reveal': body = <><PinResult view={view} /><div class="play-tap"><Reacts room={room} /></div></>; break;
+    case 'wager': body = <Wager view={view} room={room} />; break;
+    case 'vote': body = <Voting view={view} room={room} />; break;
+    case 'over': body = <Results view={view} room={room} live={live.current} />; break;
   }
 
+  const timed = ['board', 'bluff', 'clue', 'match', 'wager', 'vote'].includes(view.phase);
   return (
-    <>
+    <div class="play">
       <header class="topbar">
-        <Avatar player={self} size={38} />
+        <Avatar player={self} size={42} />
         <div class="grow">
           <b>{self.name}</b>
           <small>#{rank} of {view.players.length}{self.streak >= 3 && ` · 🔥 ${self.streak}`}</small>
         </div>
         <strong class="score" key={self.score - pending}>{pts(self.score - pending)}</strong>
+        {me.isHost && <a class="button icon" href={`${BASE}/tv/${view.code}`} target="_blank" rel="noreferrer" aria-label="Open the big screen" title="Open the big screen">📺</a>}
         <Toggles />
       </header>
-      {view.paused && <div class="banner">⏸ Paused</div>}
-      <div class="stack phase" key={view.phase}>{body}</div>
-      {me.isHost && view.phase !== 'over' && <HostBar view={view} room={room} />}
-    </>
+      {view.paused ? <div class="banner">⏸ Paused</div> : timed && <Timer view={view} skew={room.skew} />}
+      <div class={`play-body on-${view.phase}`} key={view.phase}>{body}</div>
+    </div>
   );
 }

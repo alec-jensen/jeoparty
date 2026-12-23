@@ -23,7 +23,9 @@ Receipts is served by `npm run start` (after `npm run build`), not by `npm run d
 
 To try Receipts without setting anything up, run `npm run playtest`. It uses its own SQLite
 database under `data/`, makes a show full of players and stories (or brings back the last one), has
-bots play everyone else, and prints the link for your seat.
+bots play everyone else, and prints the link for your seat. `npm run playtest:dev` does the same with
+live reload: Receipts screens update as you edit, and the server restarts itself. Don't play a real
+game on that one: anything touching those files, even a virus scan, can restart it mid-show.
 
 ## Deploy (Docker)
 
@@ -51,6 +53,21 @@ the lobby shows who is done, and the show stays on the Receipts page, played or 
 deletes it. It runs under
 `/receipts` and keeps its stories and photos in `data/receipts` (the `receipts_data` volume under
 Docker), not in the database.
+
+A running show pauses by itself while nobody is connected, including across a server restart, and
+carries on when somebody is back. Join links and QR codes use `PUBLIC_ORIGIN` when it is set, and
+otherwise the address the page was opened on, so don't open the big screen on `localhost` without it.
+
+The big screen (`/receipts/tv/<code>`) opens only for the account that made the show, so sign in on the
+computer it runs on. From there the host can pause, move on, skip a story, skip to the next round or
+end the show.
+
+Players are aliens, defined in `receipts/shared/aliens.ts` and modelled in `receipts/client/alien-sculpt.ts`.
+Phones show pictures of the same models: after changing either file, redraw them with
+`node scripts/aliens.mjs` (see the top of that file).
+
+Add `?stats` to the big screen's address to get `stageStats()` in the browser console, which says how
+sharp a picture it has settled on for that computer.
 
 ## Core routes
 

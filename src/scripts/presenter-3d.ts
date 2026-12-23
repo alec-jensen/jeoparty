@@ -8,7 +8,7 @@ import type { BoardColumn, Scene3D } from '../../receipts/client/stage.tsx';
 
 const shown = (el: Element | null) => !!el && !el.classList.contains('hidden');
 
-export function startPresenter3d() {
+export async function startPresenter3d() {
   if (new URLSearchParams(location.search).get('3d') === 'off') return;
   const root = document.getElementById('scale-root');
   const boardEl = document.getElementById('presenterBoard');
@@ -17,9 +17,13 @@ export function startPresenter3d() {
   const canvas = document.createElement('canvas');
   canvas.className = 'p3d-canvas';
   canvas.setAttribute('aria-hidden', 'true');
-  let stage: ReturnType<typeof createStage>;
+  let stage: Awaited<ReturnType<typeof createStage>>;
   try {
-    stage = createStage(canvas, true, 'classic');
+    // If the graphics driver gives out, carry on with the ordinary page underneath.
+    stage = await createStage(canvas, true, 'classic', () => {
+      canvas.remove();
+      document.documentElement.classList.remove('p3d');
+    });
   } catch (err) {
     console.warn('3D unavailable on this screen', err);
     return;
@@ -72,7 +76,10 @@ export function startPresenter3d() {
     const buzz = asking && shown(document.getElementById('buzzBanner'));
     if (buzz && !buzzed) stage.shake();
     buzzed = buzz;
-    if (gameOver && !over) stage.burst('confetti');
+    if (gameOver && !over) {
+      stage.burst('confetti');
+      stage.burst('fireworks', 14);
+    }
     over = gameOver;
   }
 

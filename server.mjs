@@ -54,6 +54,17 @@ const server = createServer((req, res) => {
 initWebSockets(server);
 receipts.attach(server);
 
+// One failed request must not end everybody's game.
+process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err));
+
+// Save Receipts shows before stopping, so a redeploy picks up exactly where it left off.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    receipts.close();
+    process.exit(0);
+  });
+}
+
 server.listen(port, () => {
   console.log(`Jeoparty listening on http://localhost:${port}`);
 });

@@ -1,5 +1,5 @@
 // The data model. A room is one plain JSON document.
-import type { Category, Phase, Result, Settings, Story } from '../shared/types.ts';
+import type { Category, Phase, QuestionStyle, Result, SetStyle, Settings, Story } from '../shared/types.ts';
 
 export const ROOM_VERSION = 3;
 
@@ -41,12 +41,26 @@ export interface Clue {
   text: string;
   photo: string | null;
   value: number;
+  /** Shows started before there were styles have none, and ask who. */
+  style?: QuestionStyle;
+  /** The story's blacked-out words. */
+  blank?: string | null;
+  /** Whose name is on trial. Chosen when the clue opens. */
+  accusedId?: string | null;
+  options?: Option[];
   special: boolean;
   used: boolean;
   /** Set when the author is removed. */
   dropped: boolean;
   /** Chosen when the clue opens; always includes the author. */
   suspects: string[];
+}
+
+export interface Option {
+  id: string;
+  text: string;
+  real: boolean;
+  byIds: string[];
 }
 
 export interface Guess {
@@ -59,7 +73,7 @@ export interface Guess {
 export type Act =
   | { kind: 'board'; columns: { title: string; clueIds: string[] }[] }
   | { kind: 'speed'; clueIds: string[]; index: number }
-  | { kind: 'match'; sets: string[][]; index: number }
+  | { kind: 'match'; sets: string[][]; styles?: SetStyle[]; targets?: (string | null)[]; index: number }
   | { kind: 'final'; clueId: string };
 
 export interface Show {
@@ -76,6 +90,12 @@ export interface Show {
   matchPicks: Record<string, Record<string, string>>;
   matchDone: Record<string, true>;
   gains: Record<string, number>;
+  /** The order this set's stories are unsealed in. */
+  order?: string[];
+  chosen?: Record<string, string[]>;
+  swept?: string[];
+  /** Fake words written for each redacted story. */
+  bluffs?: Record<string, Record<string, string>>;
   wagers: Record<string, number>;
   shortlist: string[];
   votes: Record<string, string>;
@@ -93,10 +113,16 @@ export interface Room {
   createdAt: number;
   touchedAt: number;
   phase: Phase;
+  /** The host has let everyone in to play. Until then people can only add stories. */
+  open?: boolean;
   deadline: number | null;
   duration: number;
   paused: boolean;
   pausedLeft: number | null;
+  /** Paused by itself because nobody was connected. Carries on when somebody is. */
+  waiting?: boolean;
+  /** Goes up with every step of the show, so a tap meant for the last one can be told apart. */
+  turn?: number;
   settings: Settings;
   categories: Category[];
   players: Player[];

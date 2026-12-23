@@ -4,16 +4,18 @@
 // Nothing here can stall: every in-game phase carries a deadline unless
 // somebody deliberately holds or pauses it.
 import {
-  ALL_INS, AVATAR_COLORS, AVATAR_FACES, BEST_STORY_BONUS, MAX_STARS, MIN_PLAYERS, MIN_STORIES,
-  type Action, type Result, type ResultRow,
+  ALL_INS, AVATAR_COLORS, BEST_STORY_BONUS, buildUp, CHOICES, MAX_BLANK_CHARS, MAX_STARS, MIN_PLAYERS, MIN_STORIES,
+  type Action, type SetStyle, type Result, type ResultRow,
 } from '../shared/types.ts';
 import { buildShow, shuffle, type Rng } from './planner.ts';
+import { ALIENS } from '../shared/aliens.ts';
+import { FAKES } from './fakes.ts';
 import type { Act, Clue, Guess, Player, Room, Show, Stats } from './room.ts';
 
 const PACE = {
-  chill: { clue: 45, speed: 18, match: 100 },
-  normal: { clue: 30, speed: 12, match: 70 },
-  fast: { clue: 20, speed: 9, match: 50 },
+  chill: { clue: 45, speed: 18, match: 100, bluff: 60 },
+  normal: { clue: 30, speed: 12, match: 70, bluff: 45 },
+  fast: { clue: 20, speed: 9, match: 50, bluff: 35 },
 } as const;
 
 export const TIMES = {
@@ -26,6 +28,8 @@ export const TIMES = {
   wager: 30_000,
   finalReveal: 40_000,
   vote: 45_000,
+  /** The longest anyone can hold the floor, in case they forget to give it back. */
+  hold: 180_000,
 };
 
 const LINEUP = { board: 6, speed: 4, final: 8 } as const;
@@ -53,6 +57,8 @@ export function finalMax(room: Room, playerId: string): number {
 
 function setPhase(room: Room, phase: Room['phase'], now: number, ms: number | null = null) {
   room.phase = phase;
+  room.turn = (room.turn ?? 0) + 1;
+  room.waiting = false;
   room.deadline = ms === null ? null : now + ms;
   room.duration = ms ?? 0;
   room.paused = false;
@@ -76,6 +82,31 @@ function lineup(room: Room, clue: Clue, size: number, ctx: Ctx): string[] {
   return shuffle(ids, ctx.rng);
 }
 
+/**
+ * Whose name is on the line. They know too much to be asked: of two suspects, the innocent one can
+ * tell it was the other. Everyone can see who they are, so sitting out gives nothing away.
+ */
+export function onTrial(clue: Clue): string[] {
+  if (clue.style === 'versus') return clue.suspects;
+  if (clue.style === 'verdict' && clue.accusedId) return [clue.accusedId];
+  return [];
+}
+
+/** The pick that is right. Usually a person. */
+export function answerTo(clue: Clue): string {
+  if (clue.style === 'verdict') return clue.accusedId === clue.authorId ? 'guilty' : 'innocent';
+  if (clue.style === 'redacted') return clue.options?.find((o) => o.real)?.id ?? '';
+  return clue.authorId;
+}
+
+function choices(clue: Clue): string[] {
+  if (clue.style === 'verdict') return ['guilty', 'innocent'];
+  if (clue.style === 'redacted') return (clue.options ?? []).map((o) => o.id);
+  return clue.suspects;
+}
+
+const plain = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
 // ── Scoring ────────────────────────────────────────────────────────────────
 
 interface Rules {
@@ -92,11 +123,13 @@ function settle(room: Room, clue: Clue, rules: Rules): Result {
   const guesses = show.guesses[clue.id] ?? {};
   const author = find(room, clue.authorId);
   const rows: ResultRow[] = [];
+  const trial = onTrial(clue);
+  const answer = answerTo(clue);
   let wrong = 0;
   let voters = 0;
 
   for (const player of room.players) {
-    if (player.id === clue.authorId) continue;
+    if (player.id === clue.authorId || trial.includes(player.id)) continue;
     const guess: Guess | undefined = guesses[player.id];
     const wager = currentAct(show)?.kind === 'final' ? (show.wagers[player.id] ?? 0) : null;
     if (!guess) {
@@ -108,7 +141,7 @@ function settle(room: Room, clue: Clue, rules: Rules): Result {
     }
     voters++;
     player.stats.guesses++;
-    const correct = guess.pick === clue.authorId;
+    const correct = guess.pick === answer;
     let delta: number;
     if (correct) {
       player.stats.correct++;
@@ -116,16 +149,42 @@ function settle(room: Room, clue: Clue, rules: Rules): Result {
       player.stats.bestStreak = Math.max(player.stats.bestStreak, player.streak);
       player.stats.fastestMs = Math.min(player.stats.fastestMs ?? Infinity, guess.ms);
       const quick = rules.value * rules.speedBonus * Math.max(0, 1 - guess.ms / rules.duration);
-      delta = wager ?? round10((rules.value + quick) * (guess.allIn ? 2 : 1)) + (rules.streaks && player.streak >= 3 ? 50 : 0);
+      // In the final, the less of the story you needed, the more your bet pays: up to double.
+      const early = 1 + Math.max(0, 1 - guess.ms / rules.duration);
+      delta = wager !== null ? round10(wager * early) : round10((rules.value + quick) * (guess.allIn ? 2 : 1)) + (rules.streaks && player.streak >= 3 ? 50 : 0);
     } else {
       wrong++;
       player.streak = 0;
       delta = wager !== null ? -wager : guess.allIn ? -rules.value : 0;
-      const accused = find(room, guess.pick);
+      const accused = find(room, guess.pick === 'guilty' ? (clue.accusedId ?? '') : guess.pick);
       if (accused) accused.stats.blamed++;
     }
     player.score += delta;
     rows.push({ playerId: player.id, pick: guess.pick, correct, allIn: guess.allIn, delta, wager });
+  }
+
+  // Writers of fakes are paid for everyone they caught.
+  for (const option of clue.style === 'redacted' ? (clue.options ?? []) : []) {
+    const caught = rows.filter((r) => r.pick === option.id).length;
+    if (option.real || !caught) continue;
+    for (const id of option.byIds) {
+      const row = rows.find((r) => r.playerId === id);
+      const writer = find(room, id);
+      if (!row || !writer) continue;
+      const pay = round10(rules.value * 0.5 * caught);
+      row.delta += pay;
+      writer.score += pay;
+    }
+  }
+  // An innocent person who had the room convinced earns as much as the culprit would.
+  const decoy = trial.find((id) => id !== clue.authorId);
+  if (decoy && wrong) {
+    const pay = round10((rules.value * wrong) / voters);
+    const player = find(room, decoy);
+    if (player) {
+      player.score += pay;
+      rows.push({ playerId: decoy, pick: null, correct: false, allIn: false, delta: pay, wager: null });
+    }
   }
 
   let authorDelta = 0;
@@ -136,7 +195,7 @@ function settle(room: Room, clue: Clue, rules: Rules): Result {
     authorDelta = voters ? round10((rules.value * wrong) / voters) : 0;
     // The author's cover vote pays off if it lands on the room's favourite wrong answer.
     const frame = guesses[author.id]?.pick;
-    if (frame) {
+    if (frame && clue.suspects.includes(frame)) {
       const tally = (id: string) => rows.filter((r) => r.pick === id).length;
       const top = Math.max(0, ...clue.suspects.filter((id) => id !== author.id).map(tally));
       if (top > 0 && tally(frame) === top) frameBonus = round10(rules.value * 0.25);
@@ -150,7 +209,7 @@ function settle(room: Room, clue: Clue, rules: Rules): Result {
   show.history.push({ clueId: clue.id, correct: rows.filter((r) => r.correct).length, guesses: voters });
 
   return {
-    id: clue.id, category: clue.category, value: rules.value, text: clue.text, photo: clue.photo,
+    id: clue.id, style: clue.style ?? 'who', accusedId: clue.accusedId ?? null, options: clue.options ?? null, blank: clue.blank ?? null, category: clue.category, value: rules.value, text: clue.text, photo: clue.photo,
     authorId: clue.authorId, suspects: clue.suspects, rows, authorDelta, frameBonus,
   };
 }
@@ -158,7 +217,7 @@ function settle(room: Room, clue: Clue, rules: Rules): Result {
 function rulesFor(room: Room, clue: Clue): Rules {
   const kind = currentAct(room.show!)!.kind;
   if (kind === 'speed') return { value: clue.value, speedBonus: 1, duration: PACE[room.settings.pace].speed * 1000, streaks: true };
-  if (kind === 'final') return { value: clue.value, speedBonus: 0, duration: 1, streaks: false };
+  if (kind === 'final') return { value: clue.value, speedBonus: 0, duration: PACE[room.settings.pace].clue * 1500, streaks: false };
   return { value: clueValue(clue), speedBonus: 0.5, duration: PACE[room.settings.pace].clue * 1000, streaks: true };
 }
 
@@ -168,12 +227,39 @@ function openClue(room: Room, clueId: string, ctx: Ctx) {
   const show = room.show!;
   const clue = show.clues[clueId]!;
   const kind = currentAct(show)!.kind as keyof typeof LINEUP;
-  clue.suspects = lineup(room, clue, LINEUP[kind], ctx);
   show.current = clueId;
+  if (clue.style === 'redacted' && !show.bluffs?.[clueId]) {
+    // First everyone writes something believable to hide the truth among.
+    (show.bluffs ??= {})[clueId] = {};
+    show.result = null;
+    return setPhase(room, 'bluff', ctx.now, PACE[room.settings.pace].bluff * 1000);
+  }
+  // With hardly anyone here, putting people on trial would leave nobody to judge.
+  if ((clue.style === 'versus' || clue.style === 'verdict') && room.players.filter((p) => p.online).length < 4) clue.style = 'who';
+  if (clue.style === 'verdict') {
+    const others = lineup(room, clue, 2, ctx).filter((id) => id !== clue.authorId);
+    clue.accusedId = ctx.rng() < 0.5 ? clue.authorId : (others[0] ?? clue.authorId);
+    clue.suspects = [clue.accusedId];
+  } else clue.suspects = lineup(room, clue, clue.style === 'versus' ? 2 : LINEUP[kind], ctx);
+  if (clue.style === 'redacted') clue.options = redactedOptions(show, clue, ctx);
   show.openedAt = ctx.now;
   show.guesses[clueId] = {};
   show.result = null;
   setPhase(room, 'clue', ctx.now, answerMs(room));
+}
+
+/** The truth and the fakes, shuffled, topped up with ours if people wrote few. */
+function redactedOptions(show: Show, clue: Clue, ctx: Ctx) {
+  const options = [{ text: clue.blank!, real: true, byIds: [] as string[] }];
+  for (const [id, text] of Object.entries(show.bluffs?.[clue.id] ?? {})) {
+    const same = options.find((o) => plain(o.text) === plain(text));
+    if (same) { if (!same.real) same.byIds.push(id); } else options.push({ text, real: false, byIds: [id] });
+  }
+  for (const text of shuffle(FAKES, ctx.rng)) {
+    if (options.length >= 5) break;
+    if (!options.some((o) => plain(o.text) === plain(text))) options.push({ text, real: false, byIds: [] });
+  }
+  return shuffle(options, ctx.rng).map((o, i) => ({ id: `o${i}`, ...o }));
 }
 
 function startAct(room: Room, index: number, ctx: Ctx) {
@@ -236,10 +322,25 @@ function unmaskNext(room: Room, ctx: Ctx) {
   setPhase(room, 'rapsheet', ctx.now, TIMES.rapsheet);
 }
 
-const matchSet = (show: Show) => {
+export const matchSet = (show: Show) => {
   const act = currentAct(show) as Extract<Act, { kind: 'match' }>;
   return act.sets[act.index]!.filter((id) => !show.clues[id]!.dropped);
 };
+
+export const setStyle = (show: Show): SetStyle => {
+  const act = currentAct(show) as Extract<Act, { kind: 'match' }>;
+  return act.styles?.[act.index] ?? 'match';
+};
+export const setTarget = (show: Show) => (currentAct(show) as Extract<Act, { kind: 'match' }>).targets?.[(currentAct(show) as Extract<Act, { kind: 'match' }>).index] ?? null;
+
+/** The stories to pick in a set that asks for stories. */
+export function culprits(show: Show): string[] {
+  const set = matchSet(show);
+  const by = (id: string) => show.clues[id]!.authorId;
+  if (setStyle(show) === 'rapsheet') return set.filter((id) => by(id) === setTarget(show));
+  if (setStyle(show) === 'twice') return set.filter((id) => set.some((o) => o !== id && by(o) === by(id)));
+  return [];
+}
 
 function startMatch(room: Room, ctx: Ctx, index: number) {
   const show = room.show!;
@@ -251,9 +352,13 @@ function startMatch(room: Room, ctx: Ctx, index: number) {
   show.gains = {};
   show.step = 0;
   show.result = null;
+  show.chosen = {};
+  show.swept = [];
   const set = matchSet(show);
   if (set.length < 2) return startMatch(room, ctx, index + 1);
-  const authors = shuffle(set.map((id) => show.clues[id]!.authorId), ctx.rng);
+  // Whoever it was about may have been removed, which leaves nothing to find.
+  if (setStyle(show) !== 'match' && culprits(show).length < CHOICES[setStyle(show)]) act.styles![index] = 'match';
+  const authors = shuffle([...new Set(set.map((id) => show.clues[id]!.authorId))], ctx.rng);
   for (const id of set) show.clues[id]!.suspects = authors;
   show.openedAt = ctx.now;
   setPhase(room, 'match', ctx.now, PACE[room.settings.pace].match * 1000);
@@ -265,10 +370,13 @@ function closeMatch(room: Room, ctx: Ctx) {
     show.guesses[id] = {};
     for (const [playerId, picks] of Object.entries(show.matchPicks)) {
       const pick = picks[id];
-      if (pick) show.guesses[id]![playerId] = { pick, allIn: false, ms: 0 };
+      if (pick && show.clues[id]!.authorId !== playerId) show.guesses[id]![playerId] = { pick, allIn: false, ms: 0 };
     }
   }
   show.step = 0;
+  // The ones people were looking for come out last.
+  const last = culprits(show);
+  show.order = [...matchSet(show).filter((id) => !last.includes(id)), ...last];
   setPhase(room, 'match_reveal', ctx.now, TIMES.matchStep / 2);
 }
 
@@ -276,20 +384,61 @@ function stepMatch(room: Room, ctx: Ctx) {
   const show = room.show!;
   const act = currentAct(show) as Extract<Act, { kind: 'match' }>;
   const set = matchSet(show);
+  const order = (show.order ?? set).filter((id) => set.includes(id));
+  const style = setStyle(show);
   if (show.step >= set.length) return startMatch(room, ctx, act.index + 1);
 
   const before = new Map(room.players.map((p) => [p.id, p.score]));
-  settle(room, show.clues[set[show.step]!]!, { value: 200, speedBonus: 0, duration: 1, streaks: false });
+  const clue = show.clues[order[show.step]!]!;
+  if (style === 'match') settle(room, clue, { value: 200, speedBonus: 0, duration: 1, streaks: false });
+  else {
+    clue.used = true;
+    const story = room.stories.find((s) => s.id === clue.storyId);
+    if (story) story.played = true;
+    const wanted = culprits(show);
+    const votes = Object.values(show.chosen ?? {});
+    const asked = wanted.includes(clue.id);
+    show.history.push({ clueId: clue.id, correct: asked ? votes.filter((v) => v.includes(clue.id)).length : 0, guesses: asked ? votes.length : 0 });
+  }
   show.step++;
   if (show.step === set.length) {
     // A clean sweep of every story you could have got wrong.
     for (const p of room.players) {
       const guessable = set.filter((id) => show.clues[id]!.authorId !== p.id);
-      if (guessable.length >= 2 && guessable.every((id) => show.guesses[id]?.[p.id]?.pick === show.clues[id]!.authorId)) p.score += 200;
+      if (style === 'match' && guessable.length >= 2 && guessable.every((id) => show.guesses[id]?.[p.id]?.pick === show.clues[id]!.authorId)) {
+        p.score += 200;
+        (show.swept ??= []).push(p.id);
+      }
     }
+    if (style !== 'match') scoreChoices(room, style);
   }
   for (const p of room.players) show.gains[p.id] = (show.gains[p.id] ?? 0) + p.score - (before.get(p.id) ?? p.score);
   setPhase(room, 'match_reveal', ctx.now, show.step === set.length ? TIMES.matchSummary : TIMES.matchStep);
+}
+
+/** Pays out the sets where you look for stories: all of them right, or nothing. */
+function scoreChoices(room: Room, style: SetStyle) {
+  const show = room.show!;
+  const wanted = culprits(show);
+  const author = find(room, show.clues[wanted[0] ?? '']?.authorId ?? '');
+  if (!author) return;
+  const value = style === 'twice' ? 600 : 400;
+  let wrong = 0;
+  let voters = 0;
+  for (const p of room.players) {
+    const chosen = show.chosen?.[p.id];
+    if (!chosen || p === author) continue;
+    voters++;
+    p.stats.guesses++;
+    if (wanted.every((id) => chosen.includes(id))) {
+      p.score += value;
+      p.stats.correct++;
+      (show.swept ??= []).push(p.id);
+    } else wrong++;
+  }
+  author.stats.faced += voters;
+  author.stats.fooled += wrong;
+  if (voters) author.score += round10((value * wrong) / voters);
 }
 
 /** Time's up (or everyone's in) on the current question. */
@@ -305,7 +454,9 @@ function closeClue(room: Room, ctx: Ctx) {
       .sort((a, b) => show.guesses[clue.id]![a.playerId]!.ms - show.guesses[clue.id]![b.playerId]!.ms);
     show.pickerId = right[0]?.playerId ?? clue.authorId;
   }
-  setPhase(room, 'reveal', ctx.now, act.kind === 'final' ? TIMES.finalReveal : TIMES.reveal);
+  // The usual drum roll is part of the usual time; a longer build-up gets its own.
+  const extra = buildUp(show.result).total - buildUp({ rows: [] }).total;
+  setPhase(room, 'reveal', ctx.now, (act.kind === 'final' ? TIMES.finalReveal : TIMES.reveal) + extra);
 }
 
 function afterReveal(room: Room, ctx: Ctx) {
@@ -362,6 +513,7 @@ function expire(room: Room, ctx: Ctx) {
       const open = act.columns.flatMap((c) => c.clueIds).filter((id) => playable(show, id));
       return open.length ? openClue(room, open[Math.floor(ctx.rng() * open.length)]!, ctx) : nextAct(room, ctx);
     }
+    case 'bluff': return openClue(room, show.current!, ctx);
     case 'clue': return closeClue(room, ctx);
     case 'reveal': return afterReveal(room, ctx);
     case 'rapsheet': return unmaskNext(room, ctx);
@@ -382,12 +534,48 @@ function advanceIfReady(room: Room, ctx: Ctx) {
   if (!show || room.paused) return;
   const done: Record<string, unknown> | null =
     room.phase === 'clue' ? (show.guesses[show.current!] ?? {})
+    : room.phase === 'bluff' ? (show.bluffs?.[show.current!] ?? {})
     : room.phase === 'match' ? show.matchDone
     : room.phase === 'wager' ? show.wagers
     : room.phase === 'vote' ? show.votes
     : null;
   if (!done || !Object.keys(done).length) return;
-  if (room.players.every((p) => !p.online || p.id in done)) expire(room, ctx);
+  // Someone who wrote the whole shortlist has nothing to vote for.
+  const stuck = (p: Player) => room.phase === 'vote' && show.shortlist.every((id) => show.clues[id]!.authorId === p.id);
+  const trial = room.phase === 'clue' ? onTrial(show.clues[show.current!]!) : room.phase === 'match' && setTarget(show) ? [setTarget(show)] : [];
+  if (room.players.every((p) => !p.online || p.id in done || stuck(p) || trial.includes(p.id))) expire(room, ctx);
+}
+
+const inShow = (room: Room) => !!room.show && room.phase !== 'lobby' && room.phase !== 'over';
+/** A storyteller has stopped the clock to talk. */
+const held = (room: Room) => room.deadline !== null && room.duration === 0;
+
+function stopClock(room: Room, now: number) {
+  room.paused = true;
+  room.pausedLeft = room.deadline === null ? null : Math.max(0, room.deadline - now);
+  room.deadline = null;
+}
+
+function startClock(room: Room, ctx: Ctx, atLeast = 0) {
+  const left = Math.max(room.pausedLeft ?? 0, Math.min(room.duration, atLeast));
+  room.paused = room.waiting = false;
+  room.pausedLeft = null;
+  room.deadline = ctx.now + left;
+  // Shift the start too, so pausing doesn't eat the speed bonus.
+  if (room.phase === 'clue') room.show!.openedAt = ctx.now - (room.duration - left);
+  // Someone may have left while it was stopped.
+  if (room.phase === 'board' && !find(room, room.show!.pickerId ?? '')?.online) return toBoard(room, ctx);
+  advanceIfReady(room, ctx);
+}
+
+/** Time people get to find their place again after everyone was cut off. */
+const CATCH_UP = 15_000;
+
+/** Stops the clock when there is nobody left to play, until somebody is back. */
+export function waitForPlayers(room: Room, now: number) {
+  if (!inShow(room) || room.paused) return;
+  stopClock(room, now);
+  room.waiting = true;
 }
 
 /** Done only counts with something on file. */
@@ -406,8 +594,8 @@ export function tick(room: Room, ctx: Ctx): boolean {
 export function addPlayer(room: Room, id: string, token: string, name: string, rng: Rng): Player {
   const faces = new Set(room.players.map((p) => p.face));
   const color = room.players.length % AVATAR_COLORS.length;
-  let face = Math.floor(rng() * AVATAR_FACES.length);
-  while (faces.has(face)) face = (face + 1) % AVATAR_FACES.length;
+  let face = Math.floor(rng() * ALIENS.length);
+  while (faces.has(face)) face = (face + 1) % ALIENS.length;
   const player: Player = { id, token, name, color, face, score: 0, online: false, allIns: ALL_INS, streak: 0, stats: emptyStats() };
   room.players.push(player);
   return player;
@@ -424,6 +612,8 @@ export function removePlayer(room: Room, playerId: string, ctx: Ctx) {
     clue.suspects = clue.suspects.filter((id) => id !== playerId);
   }
   for (const guesses of Object.values(show.guesses)) delete guesses[playerId];
+  for (const bluffs of Object.values(show.bluffs ?? {})) delete bluffs[playerId];
+  delete show.chosen?.[playerId];
   delete show.matchPicks[playerId];
   delete show.matchDone[playerId];
   delete show.wagers[playerId];
@@ -435,15 +625,20 @@ export function removePlayer(room: Room, playerId: string, ctx: Ctx) {
 
   const current = show.current ? show.clues[show.current] : undefined;
   if (current?.dropped) {
-    if (room.phase === 'clue' && currentAct(show)!.kind !== 'speed') afterReveal(room, ctx);
+    if ((room.phase === 'clue' || room.phase === 'bluff') && currentAct(show)!.kind !== 'speed') afterReveal(room, ctx);
     else expire(room, ctx);
+  } else if (room.phase === 'clue' && current && (current.accusedId === playerId || (current.style === 'versus' && current.suspects.length < 2))) {
+    // The person on trial has gone, and with them the question.
+    current.used = true;
+    if (currentAct(show)!.kind === 'speed') expire(room, ctx);
+    else afterReveal(room, ctx);
   } else if (room.phase === 'board' && !show.pickerId) toBoard(room, ctx);
   advanceIfReady(room, ctx);
 }
 
 // ── Actions ────────────────────────────────────────────────────────────────
 
-const HOST_ONLY = new Set<Action['type']>(['start', 'settings', 'categories', 'kick', 'revealNow', 'skip', 'pause', 'adjust', 'end', 'rematch']);
+const HOST_ONLY = new Set<Action['type']>(['open', 'start', 'settings', 'categories', 'kick', 'revealNow', 'skip', 'skipRound', 'pause', 'adjust', 'end', 'rematch']);
 
 /** Apply a player's action. Returns a message for the player if it was refused. */
 export function act(room: Room, playerId: string, action: Action, ctx: Ctx): string | null {
@@ -455,8 +650,14 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
   const show = room.show;
 
   switch (action.type) {
+    case 'open': {
+      if (room.phase !== 'lobby') return 'Already started.';
+      room.open = !!action.open;
+      return null;
+    }
     case 'start': {
       if (room.phase !== 'lobby') return 'Already started.';
+      if (!room.open) return 'Open the lobby first.';
       if (room.players.length < MIN_PLAYERS) return `You need at least ${MIN_PLAYERS} players.`;
       if (room.stories.length < MIN_STORIES) return `You need at least ${MIN_STORIES} stories.`;
       if (new Set(room.stories.map((s) => s.authorId)).size < 2) return 'Stories from at least two people, please.';
@@ -491,7 +692,7 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
     case 'profile': {
       const color = Math.floor(Number(action.color));
       const face = Math.floor(Number(action.face));
-      if (!AVATAR_COLORS[color] || !AVATAR_FACES[face]) return 'Unknown avatar.';
+      if (!AVATAR_COLORS[color] || !ALIENS[face]) return 'Unknown avatar.';
       if (room.phase !== 'lobby') return 'Avatars are locked during the show.';
       if (room.players.some((p) => p.id !== playerId && p.face === face)) return 'Someone already is that one.';
       player.color = color;
@@ -528,7 +729,9 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
     case 'guess': {
       if (room.phase !== 'clue' || !show) return 'Too late!';
       const clue = show.clues[show.current!]!;
-      if (action.pick === playerId || !clue.suspects.includes(action.pick)) return 'Pick someone from the lineup.';
+      if (onTrial(clue).includes(playerId)) return "You're the one on trial.";
+      if (action.pick === playerId || !choices(clue).includes(action.pick)) return 'Pick one of the choices.';
+      if (clue.options?.find((o) => o.id === action.pick)?.byIds.includes(playerId)) return "That one's yours.";
       const guesses = show.guesses[clue.id]!;
       if (guesses[playerId]) return 'You already locked in.';
       // Authors can toggle it as cover, but it costs them nothing.
@@ -540,16 +743,42 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
     }
     case 'match': {
       if (room.phase !== 'match' || !show || show.matchDone[playerId]) return 'Too late!';
+      if (setStyle(show) !== 'match') return null;
       const set = matchSet(show);
       if (!set.includes(action.storyId) || !show.clues[action.storyId]!.suspects.includes(action.pick)) return 'Not in this lineup.';
+      // Yours is already accounted for: with four people for four stories, using one up on it would leave you short.
+      if (action.pick === playerId || show.clues[action.storyId]!.authorId === playerId) return 'You know that one.';
       const picks = (show.matchPicks[playerId] ??= {});
       // Each person can only be pinned to one story.
       for (const [id, pick] of Object.entries(picks)) if (pick === action.pick) delete picks[id];
       picks[action.storyId] = action.pick;
       return null;
     }
+    case 'choose': {
+      if (room.phase !== 'match' || !show || show.matchDone[playerId]) return 'Too late!';
+      const want = CHOICES[setStyle(show)];
+      if (!want || playerId === setTarget(show)) return null;
+      const ids = Array.isArray(action.storyIds) ? [...new Set(action.storyIds)] : [];
+      if (ids.length !== want || !ids.every((id) => matchSet(show).includes(id))) return want === 2 ? 'Pick two.' : 'Pick one.';
+      (show.chosen ??= {})[playerId] = ids;
+      show.matchDone[playerId] = true;
+      advanceIfReady(room, ctx);
+      return null;
+    }
+    case 'bluff': {
+      if (room.phase !== 'bluff' || !show) return 'Too late!';
+      const bluffs = show.bluffs![show.current!]!;
+      if (bluffs[playerId]) return 'Yours is in already.';
+      const text = [...String(action.text ?? '').replace(/\s+/g, ' ').trim()].slice(0, MAX_BLANK_CHARS).join('');
+      if (!plain(text)) return 'Write something.';
+      const clue = show.clues[show.current!]!;
+      if (clue.authorId !== playerId && plain(text) === plain(clue.blank!)) return "That's the real one! Write a fake.";
+      bluffs[playerId] = text;
+      advanceIfReady(room, ctx);
+      return null;
+    }
     case 'matchDone': {
-      if (room.phase !== 'match' || !show) return null;
+      if (room.phase !== 'match' || !show || setStyle(show) !== 'match') return null;
       show.matchDone[playerId] = true;
       advanceIfReady(room, ctx);
       return null;
@@ -574,7 +803,7 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
       // Stop the clock so somebody can tell the story behind it.
       if (!show || !['reveal', 'rapsheet', 'match_reveal'].includes(room.phase)) return null;
       if (!isHost && show.result?.authorId !== playerId) return null;
-      room.deadline = null;
+      room.deadline = ctx.now + TIMES.hold;
       room.duration = 0;
       return null;
     }
@@ -586,32 +815,25 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
       return null;
     }
     case 'revealNow': {
-      if (show && ['board', 'clue', 'match', 'wager', 'vote'].includes(room.phase)) expire(room, ctx);
+      if (show && ['board', 'bluff', 'clue', 'match', 'wager', 'vote'].includes(room.phase)) expire(room, ctx);
       return null;
     }
     case 'skip': {
-      if (room.phase !== 'clue' || !show) return null;
+      if ((room.phase !== 'clue' && room.phase !== 'bluff') || !show) return null;
       show.clues[show.current!]!.used = true;
       const kind = currentAct(show)!;
       if (kind.kind === 'speed') nextSpeed(room, ctx, kind.index + 1);
       else afterReveal(room, ctx);
       return null;
     }
+    case 'skipRound': {
+      if (inShow(room) && room.phase !== 'vote') nextAct(room, ctx);
+      return null;
+    }
     case 'pause': {
       if (!show || room.phase === 'over') return null;
-      if (room.paused) {
-        room.paused = false;
-        if (room.pausedLeft !== null) {
-          room.deadline = ctx.now + room.pausedLeft;
-          // Shift the start too, so pausing doesn't eat the speed bonus.
-          if (room.phase === 'clue') show.openedAt = ctx.now - (room.duration - room.pausedLeft);
-        }
-        room.pausedLeft = null;
-      } else {
-        room.paused = true;
-        room.pausedLeft = room.deadline === null ? null : Math.max(0, room.deadline - ctx.now);
-        room.deadline = null;
-      }
+      if (room.paused) startClock(room, ctx);
+      else stopClock(room, ctx.now);
       return null;
     }
     case 'adjust': {
@@ -640,5 +862,14 @@ export function presence(room: Room, playerId: string, online: boolean, ctx: Ctx
   const player = find(room, playerId);
   if (!player) return;
   player.online = online;
-  if (!online) advanceIfReady(room, ctx);
+  if (online) {
+    if (room.waiting) startClock(room, ctx, CATCH_UP);
+    return;
+  }
+  if (!inShow(room) || room.paused) return;
+  if (!room.players.some((p) => p.online)) return waitForPlayers(room, ctx.now);
+  if (room.phase === 'board' && room.show!.pickerId === playerId) return toBoard(room, ctx);
+  // They were holding the floor, so nobody else can give it back.
+  if (held(room) && (room.show!.result?.authorId ?? playerId) === playerId) room.deadline = Math.min(room.deadline!, ctx.now + 5000);
+  advanceIfReady(room, ctx);
 }

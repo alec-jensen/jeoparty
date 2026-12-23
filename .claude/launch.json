@@ -4,13 +4,28 @@
     {
       "name": "astro-dev",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 4321
     },
     {
       "name": "playtest",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "playtest"],
+      "runtimeArgs": [
+        "run",
+        "playtest"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "playtest-live-reload",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "playtest:dev"
+      ],
       "port": 3000
     }
   ]

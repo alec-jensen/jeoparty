@@ -1,5 +1,5 @@
 // One JSON file per room plus a folder of photos. Nothing else to run.
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { ROOM_VERSION, type Room } from './room.ts';
@@ -12,6 +12,7 @@ export class Store {
   private roomDir: string;
   private dirty = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
+  private closed = false;
 
   constructor(dataDir: string) {
     this.roomDir = join(dataDir, 'rooms');
@@ -23,7 +24,6 @@ export class Store {
       try {
         const room = JSON.parse(readFileSync(join(this.roomDir, file), 'utf8')) as Room;
         if (room.version !== ROOM_VERSION) continue;
-        for (const p of room.players) p.online = false;
         this.rooms.set(room.code, room);
       } catch (err) {
         console.error(`Skipping unreadable room file ${file}:`, err);
@@ -36,21 +36,38 @@ export class Store {
     this.timer ??= setTimeout(() => this.flush(), 200);
   }
 
+  close() {
+    this.closed = true;
+    this.flush();
+  }
+
   flush() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     for (const code of this.dirty) {
       const room = this.rooms.get(code);
-      if (!room) continue;
+      if (!room) {
+        this.dirty.delete(code);
+        continue;
+      }
       const file = join(this.roomDir, `${code}.json`);
       try {
-        writeFileSync(`${file}.tmp`, JSON.stringify(room));
+        // On disk for real before it replaces the old copy, so a power cut leaves one or the other.
+        const out = openSync(`${file}.tmp`, 'w');
+        try {
+          writeFileSync(out, JSON.stringify(room));
+          fsyncSync(out);
+        } finally {
+          closeSync(out);
+        }
         renameSync(`${file}.tmp`, file);
+        this.dirty.delete(code);
       } catch (err) {
-        console.error(`Could not save room ${code}:`, err);
+        console.error(`Could not save room ${code}, trying again shortly:`, err);
       }
     }
-    this.dirty.clear();
+    // Something else had the file open, or the disk is full: keep trying.
+    if (this.dirty.size && !this.closed) this.timer = setTimeout(() => this.flush(), 2000);
   }
 
   savePhoto(data: Buffer): string | null {

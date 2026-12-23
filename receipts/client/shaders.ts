@@ -1,249 +1,251 @@
-// Hand-written GLSL for the set: haze beams, stage floor, sky, board faces and the final grade.
-import * as THREE from 'three';
+// The set's own materials, in three.js's node shading language: it compiles to WGSL on WebGPU and
+// to GLSL on browsers that fall back to WebGL 2.
+import * as THREE from 'three/webgpu';
+import * as TSL from 'three/tsl';
+
+// The published types can't follow swizzles and mixed arithmetic through long shaders.
+export const t = TSL as any;
+const { Fn, vec2, vec3, float, uniform, texture, texture3D, uv, mix, smoothstep, sin, cos, abs, length, max, pow, exp, fract, floor, step, normalize, dot, fwidth, positionWorld, positionLocal, normalView, positionViewDirection, cameraPosition } = t;
+
+/** Shared by everything on the set: the two mood colours and the clock. */
+export function createMood() {
+  return { a: uniform(new THREE.Color()), b: uniform(new THREE.Color()), time: uniform(0), bass: uniform(0) };
+}
+export type MoodNodes = ReturnType<typeof createMood>;
 
 /** Tileable 3D noise, sampled by the haze and the sky instead of computing it per pixel. */
 export function noiseTexture(size = 32) {
   const data = new Uint8Array(size ** 3);
   for (let i = 0; i < data.length; i++) data[i] = Math.random() * 256;
-  const texture = new THREE.Data3DTexture(data, size, size, size);
-  texture.format = THREE.RedFormat;
-  texture.minFilter = texture.magFilter = THREE.LinearFilter;
-  texture.wrapS = texture.wrapT = texture.wrapR = THREE.RepeatWrapping;
-  texture.unpackAlignment = 1;
-  texture.needsUpdate = true;
-  return texture;
+  const map = new THREE.Data3DTexture(data, size, size, size);
+  map.format = THREE.RedFormat;
+  map.minFilter = map.magFilter = THREE.LinearFilter;
+  map.wrapS = map.wrapT = map.wrapR = THREE.RepeatWrapping;
+  map.unpackAlignment = 1;
+  map.needsUpdate = true;
+  return map;
 }
 
-/** A spotlight cone, ray-marched through drifting smoke. Apex at the origin, pointing down. */
+/**
+ * The fine detail of real surfaces, as a block of tileable material: which way each speck of the surface
+ * leans in rgb, and how high it stands in alpha. One look-up gives a material its grain, from any side.
+ */
+let grain: THREE.Data3DTexture | null = null;
+function grainTexture() {
+  if (grain) return grain;
+  const size = 48;
+  const height = new Float32Array(size ** 3);
+  const at = (x: number, y: number, z: number) => ((x + size) % size) + size * (((y + size) % size) + size * ((z + size) % size));
+  // Two sizes of lumps: smoothed noise, and the raw specks on top.
+  const rough = Float32Array.from(height, () => Math.random());
+  for (let z = 0; z < size; z++) for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    let soft = 0;
+    for (let c = -1; c <= 1; c++) for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) soft += rough[at(x + a, y + b, z + c)]!;
+    height[at(x, y, z)] = (soft / 27 - 0.5) * 2.6 + (rough[at(x, y, z)]! - 0.5) * 0.35;
+  }
+  const data = new Uint8Array(size ** 3 * 4);
+  for (let z = 0; z < size; z++) for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = at(x, y, z);
+    const g = [height[at(x + 1, y, z)]! - height[at(x - 1, y, z)]!, height[at(x, y + 1, z)]! - height[at(x, y - 1, z)]!, height[at(x, y, z + 1)]! - height[at(x, y, z - 1)]!];
+    for (let n = 0; n < 3; n++) data[i * 4 + n] = Math.max(0, Math.min(255, 127.5 + g[n]! * 160));
+    data[i * 4 + 3] = Math.max(0, Math.min(255, 127.5 + height[i]! * 200));
+  }
+  grain = new THREE.Data3DTexture(data, size, size, size);
+  grain.format = THREE.RGBAFormat;
+  // WebGPU can't shrink a block for the distance, so the grain fades out there instead: see finish().
+  grain.minFilter = grain.magFilter = THREE.LinearFilter;
+  grain.wrapS = grain.wrapT = grain.wrapR = THREE.RepeatWrapping;
+  grain.needsUpdate = true;
+  return grain;
+}
+
+export interface Finish {
+  /** How many times the grain repeats per unit. Three numbers stretch it, as brushing does. */
+  scale: number | [number, number, number];
+  /** How deep it is. */
+  bump: number;
+  /** How unevenly it shines: worn, smudged and handled things vary a lot. */
+  wear: number;
+  /** Ties the grain to the room, for things drawn many times over at different sizes. */
+  world?: boolean;
+}
+
+/** Gives a physically based material a real surface: grain that catches the light, and uneven shine. */
+export function finish<T extends THREE.MeshStandardNodeMaterial>(material: T, { scale, bump, wear, world = false }: Finish, roughness: any = float(material.roughness)): T {
+  const by = Array.isArray(scale) ? vec3(...scale) : float(scale);
+  const place = world ? positionWorld : t.positionGeometry;
+  const speck = t.varying(place.mul(by));
+  const sample = texture3D(grainTexture(), speck.div(8));
+  // Broad patches of wear as well as the fine grain.
+  const patch = texture3D(grainTexture(), speck.div(61)).a;
+  // Too far off to make out, it would only shimmer.
+  const near = smoothstep(0.9, 0.25, length(fwidth(speck)));
+  if (bump) {
+    const lean = sample.xyz.mul(2).sub(1).mul(bump).mul(near);
+    const inView = world ? t.cameraViewMatrix.mul(t.vec4(lean, 0)).xyz : t.modelNormalMatrix.mul(lean);
+    material.normalNode = normalize(t.normalView.sub(inView));
+  }
+  material.roughnessNode = roughness.add(patch.sub(0.5).mul(wear * 1.6)).add(sample.a.sub(0.5).mul(wear * 0.5).mul(near)).clamp(0.04, 1);
+  return material;
+}
+
+/** A physically based material with a real surface. */
+export const surface = (look: THREE.MeshStandardMaterialParameters, how: Finish) => finish(new THREE.MeshStandardNodeMaterial(look), how);
+
+/** The spotlight cones. Apex at the origin, pointing down. */
 export const BEAM = { height: 15, radius: 2.7 };
+export const FLOOR = -2.6;
+/** Moving heads on the truss, then the uplights standing behind the stage. */
+export const HEADS = 6;
+export const SPOTS = 12;
 
-export function hazeMaterial(noise: THREE.Data3DTexture, color: number) {
-  return new THREE.ShaderMaterial({
-    uniforms: { noise: { value: noise }, color: { value: new THREE.Color(color) }, time: { value: 0 }, strength: { value: 1 }, floorY: { value: -2.6 } },
-    defines: { STEPS: 18, H: BEAM.height.toFixed(1), R: BEAM.radius.toFixed(1) },
-    vertexShader: `
-      varying vec3 vLocal; varying vec3 vCam; varying vec3 vWorld;
-      void main() {
-        vLocal = position;
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        vWorld = world.xyz;
-        vCam = (inverse(modelMatrix) * vec4(cameraPosition, 1.0)).xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }`,
-    fragmentShader: `
-      precision highp sampler3D;
-      uniform sampler3D noise; uniform vec3 color; uniform float time, strength, floorY;
-      varying vec3 vLocal; varying vec3 vCam; varying vec3 vWorld;
-      void main() {
-        float far = length(vLocal - vCam);
-        vec3 rd = (vLocal - vCam) / far;
-        float span = min(far, R * 2.6);
-        float stepLen = span / float(STEPS);
-        // Per-pixel jitter hides the banding between steps.
-        float t = far - span + stepLen * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-        float light = 0.0;
-        for (int i = 0; i < STEPS; i++, t += stepLen) {
-          vec3 p = vCam + rd * t;
-          float down = -p.y / H;
-          if (down <= 0.0 || down >= 1.0) continue;
-          float edge = length(p.xz) / (R * down + 0.04);
-          if (edge >= 1.0) continue;
-          vec3 w = mix(cameraPosition, vWorld, t / far);
-          if (w.y < floorY) continue;
-          vec3 q = w * 0.11 + vec3(time * 0.018, -time * 0.035, time * 0.01);
-          float smoke = texture(noise, q).r * 0.65 + texture(noise, q * 2.7 + 0.37).r * 0.35;
-          smoke = smoothstep(0.25, 0.85, smoke);
-          light += pow(1.0 - edge, 1.6) * (1.0 - down) * (0.25 + 1.5 * smoke) * stepLen;
-          light += 0.05 * stepLen / (1.0 + down * down * 90.0);
-        }
-        gl_FragColor = vec4(color * light * 0.34 * strength, 1.0);
-      }`,
-    side: THREE.BackSide, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
-  });
+export function coneMaterial(color: { value: unknown }) {
+  const edge = pow(abs(dot(normalView, positionViewDirection)), 2);
+  const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, fog: false });
+  material.colorNode = color as any;
+  material.opacityNode = edge.mul(uv().y).mul(uv().y).mul(0.2);
+  return material;
 }
 
-/** Stage floor: blurred mirror, LED grid, rings of light rolling outwards. Works with Reflector. */
-export const floorShader = {
-  name: 'StageFloor',
-  uniforms: {
-    color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
-    colorA: { value: new THREE.Color() }, colorB: { value: new THREE.Color() }, time: { value: 0 }, mirror: { value: 1 },
-  },
-  vertexShader: `
-    uniform mat4 textureMatrix; varying vec4 vUv; varying vec3 vWorld;
-    void main() {
-      vUv = textureMatrix * vec4(position, 1.0);
-      vec4 world = modelMatrix * vec4(position, 1.0);
-      vWorld = world.xyz;
-      gl_Position = projectionMatrix * viewMatrix * world;
-    }`,
-  fragmentShader: `
-    uniform sampler2D tDiffuse; uniform vec3 color, colorA, colorB; uniform float time, mirror;
-    varying vec4 vUv; varying vec3 vWorld;
-    float line(float x, float width) { float d = abs(fract(x - 0.5) - 0.5); return 1.0 - smoothstep(0.0, width + fwidth(x) * 1.5, d); }
-    void main() {
-      vec2 p = vWorld.xz;
-      float r = length(p);
-      vec3 base = vec3(0.006, 0.003, 0.016);
+export interface FloorNodes { pools: { array: THREE.Vector2[] }; mirror: { value: number } }
 
-      if (mirror > 0.5) {
-        // Poisson-ish blur that widens with distance, like polished stone.
-        vec2 uv = vUv.xy / vUv.w;
-        float spread = 0.0015 + r * 0.00022;
-        vec3 refl = vec3(0.0);
-        // Every slab is polished a little differently.
-        vec2 slab = floor(p / 1.6 + 0.5);
-        float worn = fract(sin(dot(slab, vec2(12.9898, 78.233))) * 43758.5453);
-        spread *= 0.85 + worn * 0.3;
-        for (int i = 0; i < 14; i++) {
-          float a = float(i) * 2.39996, d = sqrt(float(i) + 0.5);
-          refl += texture2D(tDiffuse, uv + vec2(cos(a), sin(a)) * d * spread).rgb;
-        }
-        float fresnel = 0.28 + 0.6 * pow(1.0 - abs(normalize(cameraPosition - vWorld).y), 3.0);
-        base += refl / 14.0 * fresnel * (0.8 + 0.3 * worn);
-      }
+/** Polished stage floor: reflections, an LED grid, and rings of light rolling outwards. */
+export function floorMaterial(mood: MoodNodes, reflection: { blurs: THREE.Texture[]; matrix: THREE.Matrix4 } | null) {
+  const pools = t.uniformArray(Array.from({ length: HEADS }, () => new THREE.Vector2(999, 999)));
+  const mirror = uniform(1);
+  // Black polished stone. The mirror image and the lines of light are added on top of what the lamps do to it.
+  const material = surface({ color: 0x07060d, roughness: 0.3, metalness: 0.05, fog: false, envMapIntensity: 0.12 }, { scale: 1.1, bump: reflection ? 0.05 : 0, wear: 0.16, world: true });
+  material.emissiveNode = Fn(() => {
+    const p = positionWorld.xz;
+    const r = length(p);
+    const base = vec3(0.006, 0.003, 0.016).toVar();
+    if (reflection) {
+      const clip = uniform(reflection.matrix).mul(positionWorld.toVec4 ? positionWorld.toVec4() : t.vec4(positionWorld, 1));
+      // Not perfectly flat, so reflections waver a touch.
+      const ripple = texture3D(grainTexture(), positionWorld.mul(0.09)).xy.sub(0.5).mul(0.006);
+      const at = clip.xy.div(clip.w).mul(vec2(0.5, -0.5)).add(0.5).add(ripple);
+      const [near, middle, far] = reflection.blurs.map((b) => texture(b, at).rgb);
+      // Polished stone: clearest at the front of the stage, softer with distance.
+      const soft = smoothstep(5, 24, r).mul(1.7);
+      const image = mix(mix(near, middle, soft.clamp(0, 1)), far, soft.sub(1).clamp(0, 1));
+      const worn = texture3D(grainTexture(), positionWorld.mul(0.035)).a.sub(0.5).mul(0.35).add(1);
+      const fresnel = pow(float(1).sub(abs(normalize(cameraPosition.sub(positionWorld)).y)), 3).mul(0.6).add(0.42).mul(worn);
+      base.addAssign(image.mul(fresnel).mul(mirror));
+    }
+    const fade = exp(r.mul(-0.11));
+    const hue = mix(mood.a, mood.b, sin(r.mul(0.35).sub(mood.time.mul(0.5))).mul(0.5).add(0.5));
+    const line = (x: any) => {
+      const d = abs(fract(x.sub(0.5)).sub(0.5));
+      return float(1).sub(smoothstep(0, fwidth(x).mul(1.5).add(0.008), d));
+    };
+    const grid = max(line(p.x.div(1.6)), line(p.y.div(1.6)));
+    const wave = pow(sin(r.mul(1.15).sub(mood.time.mul(2.2))).mul(0.5).add(0.5), 14);
+    base.addAssign(hue.mul(grid.mul(wave.mul(0.55).add(0.05)).add(wave.mul(0.025))).mul(fade));
+    // Pools of light where the beams land.
+    for (let i = 0; i < HEADS; i++) {
+      const c = p.sub(pools.element(i));
+      base.addAssign((i % 2 ? mood.b : mood.a).mul(exp(dot(c, c).mul(-0.4))).mul(0.16));
+    }
+    return mix(base, vec3(0.003, 0.002, 0.008), smoothstep(19, 27, r));
+  })();
+  return { material, nodes: { pools, mirror } as unknown as FloorNodes };
+}
 
-      float fade = exp(-r * 0.11);
-      vec3 hue = mix(colorA, colorB, 0.5 + 0.5 * sin(r * 0.35 - time * 0.5));
-      float grid = max(line(p.x / 1.6, 0.008), line(p.y / 1.6, 0.008));
-      float wave = pow(0.5 + 0.5 * sin(r * 1.15 - time * 2.2), 14.0);
-      base += hue * (grid * (0.05 + 0.55 * wave) + wave * 0.025) * fade;
-      // Pools of light where the beams land.
-      for (int i = 0; i < 4; i++) {
-        vec2 c = vec2(float(i) * 4.6 - 6.9 + sin(time * 0.45 + float(i) * 1.7) * 3.0, -4.0);
-        base += (mod(float(i), 2.0) < 0.5 ? colorA : colorB) * exp(-dot(p - c, p - c) * 0.35) * 0.09;
-      }
-      float edge = smoothstep(19.0, 27.0, r);
-      gl_FragColor = vec4(mix(base, vec3(0.003, 0.002, 0.008), edge), 1.0);
-      #include <tonemapping_fragment>
-      #include <colorspace_fragment>
-    }`,
+/** Pin-sharp stars in a few sizes and colours. `d` is the direction being looked in. */
+const stars = (d: any, time: any) => {
+  let sum = vec3(0);
+  for (const [scale, chance, size] of [[70, 0.93, 0.11], [130, 0.95, 0.15]] as const) {
+    const p = d.mul(scale);
+    const cell = p.floor();
+    const rnd = fract(sin(dot(cell, vec3(12.9898, 78.233, 37.719))).mul(43758.5453));
+    const hue = fract(rnd.mul(91.7));
+    const spot = smoothstep(size, 0, length(fract(p).sub(0.5)));
+    const twinkle = sin(time.mul(hue.mul(2).add(0.6)).add(rnd.mul(400))).mul(0.25).add(0.75);
+    sum = sum.add(mix(vec3(0.65, 0.78, 1), vec3(1, 0.82, 0.62), hue).mul(spot).mul(smoothstep(chance, 1, rnd).mul(1.5).add(rnd.greaterThan(chance).select(0.35, 0))).mul(twinkle));
+  }
+  return sum;
 };
 
 /** A slow nebula with a few twinkling stars behind everything. */
-export function skyMaterial(noise: THREE.Data3DTexture) {
-  return new THREE.ShaderMaterial({
-    uniforms: { noise: { value: noise }, colorA: { value: new THREE.Color() }, colorB: { value: new THREE.Color() }, time: { value: 0 } },
-    vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `
-      precision highp sampler3D;
-      uniform sampler3D noise; uniform vec3 colorA, colorB; uniform float time;
-      varying vec3 vDir;
-      float fbm(vec3 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { v += a * texture(noise, p).r; p *= 2.1; a *= 0.5; } return v; }
-      void main() {
-        vec3 d = normalize(vDir);
-        vec3 p = d * 0.16 + vec3(time * 0.0025, 0.0, time * 0.0015);
-        float warp = fbm(p * 1.7);
-        float a = smoothstep(0.42, 0.78, fbm(p + warp * 0.12));
-        float b = smoothstep(0.45, 0.8, fbm(p * 1.3 - warp * 0.1 + 0.5));
-        float horizon = exp(-abs(d.y - 0.02) * 4.0);
-        vec3 col = vec3(0.0035, 0.0018, 0.011);
-        col += colorA * a * a * 0.075 + colorB * b * b * 0.06;
-        col += mix(colorA, colorB, warp) * horizon * 0.045;
-        float star = smoothstep(0.985, 1.0, texture(noise, d * 2.6).r);
-        col += vec3(0.8, 0.85, 1.0) * star * (0.35 + 0.3 * sin(time * 2.0 + d.x * 90.0));
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-    side: THREE.BackSide, depthWrite: false,
-  });
+export function skyMaterial(noise: THREE.Data3DTexture, mood: MoodNodes) {
+  const material = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
+  const fbm = (p: any) => [0.5, 0.25, 0.125, 0.0625].reduce((sum, a, i) => sum.add(texture3D(noise, p.mul(2.1 ** i)).r.mul(a)), float(0));
+  material.colorNode = Fn(() => {
+    const d = normalize(positionLocal);
+    const p = d.mul(0.16).add(vec3(mood.time.mul(0.0025), 0, mood.time.mul(0.0015)));
+    const warp = fbm(p.mul(1.7)).toVar();
+    const a = smoothstep(0.42, 0.78, fbm(p.add(warp.mul(0.12))));
+    const b = smoothstep(0.45, 0.8, fbm(p.mul(1.3).sub(warp.mul(0.1)).add(0.5)));
+    const horizon = exp(abs(d.y.sub(0.02)).mul(-4));
+    return vec3(0.0035, 0.0018, 0.011)
+      .add(mood.a.mul(a).mul(a).mul(0.2)).add(mood.b.mul(b).mul(b).mul(0.17)).add(vec3(0.16, 0.05, 0.3).mul(a.mul(b)))
+      .add(mix(mood.a, mood.b, warp).mul(horizon).mul(0.045))
+      .add(stars(d, mood.time));
+  })();
+  return material;
 }
 
-/** The lit face of a board tile: glass gradient, moving foil sheen and a neon bevel. */
-export function faceMaterial(label: THREE.Texture, header: boolean, seed: number) {
-  return new THREE.ShaderMaterial({
-    uniforms: { label: { value: label }, time: { value: 0 }, seed: { value: seed }, header: { value: header ? 1 : 0 }, flash: { value: 0 }, aspect: { value: 1 } },
-    vertexShader: `
-      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-      void main() {
-        vUv = uv;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        vN = normalize(normalMatrix * normal); vV = -mv.xyz;
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: `
-      uniform sampler2D label; uniform float time, seed, header, flash, aspect;
-      varying vec2 vUv; varying vec3 vN; varying vec3 vV;
-      void main() {
-        vec2 q = (vUv - 0.5) * vec2(aspect, 1.0);
-        vec2 half_ = vec2(aspect, 1.0) * 0.5 - 0.1;
-        float d = length(max(abs(q) - half_, 0.0)) - 0.07;
-        if (d > 0.012) discard;
-
-        vec3 low = mix(vec3(0.006, 0.012, 0.11), vec3(0.12, 0.012, 0.2), header);
-        vec3 high = mix(vec3(0.028, 0.09, 0.52), vec3(0.22, 0.07, 0.72), header);
-        vec3 col = mix(low, high, smoothstep(0.0, 1.0, vUv.y));
-        col += high * 0.7 * exp(-dot(q, q) * 4.0);
-        col *= 0.93 + 0.07 * sin(vUv.y * 160.0);
-
-        float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 2.0);
-        float sweep = fract(time * 0.16 + seed) * 4.0 - 1.5;
-        float band = exp(-pow((vUv.x + vUv.y * 0.45 - sweep) * 6.0, 2.0));
-        vec3 foil = 0.5 + 0.5 * cos(6.2831 * (vec3(0.0, 0.33, 0.67) + vUv.x * 0.6 + time * 0.05));
-        col += band * (0.07 + foil * 0.08) + foil * fres * 0.18;
-
-        float rim = smoothstep(-0.035, -0.004, d);
-        vec3 neon = mix(vec3(0.05, 0.6, 1.0), vec3(1.0, 0.1, 0.45), 0.5 + 0.5 * sin(time * 0.9 + seed * 6.0 + vUv.x * 2.0));
-        col = mix(col, neon * 1.5, rim * 0.85);
-
-        vec4 ink = texture2D(label, vUv);
-        col = mix(col, ink.rgb * (1.0 + band * 0.12), ink.a);
-        col += flash * vec3(1.6, 1.2, 0.5);
-        gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }`,
-  });
+/** The studio's LED wall. */
+export function screenMaterial(mood: MoodNodes, level: { value: number }) {
+  // Lamps behind black plastic that catches a little of the room.
+  const material = surface({ color: 0x050507, roughness: 0.42, metalness: 0, side: THREE.BackSide, fog: false, envMapIntensity: 0.25 }, { scale: 2, bump: 0, wear: 0.15, world: true });
+  material.emissiveNode = Fn(() => {
+    // Real LED walls are a grid of lamps: draw the picture once per lamp.
+    const at = uv();
+    const grid = vec2(300, 78);
+    const cell = floor(at.mul(grid)).add(0.5).div(grid);
+    const p = cell.sub(0.5).mul(vec2(3.9, 1));
+    const r = length(p.mul(vec2(0.55, 1)));
+    const angle = t.atan(p.y, p.x.mul(0.55));
+    const rays = pow(sin(angle.mul(14).add(mood.time.mul(0.25))).mul(0.5).add(0.5), 3).mul(smoothstep(0.05, 0.9, r));
+    const rings = pow(sin(r.mul(22).sub(mood.time.mul(1.1))).mul(0.5).add(0.5), 10).mul(mood.bass.mul(1.8).add(1));
+    const drift = sin(p.x.mul(2.2).add(mood.time.mul(0.3))).mul(0.5).add(0.5);
+    const col = mix(mood.a, mood.b, drift).mul(rays.mul(0.13).add(rings.mul(0.12)).add(0.05));
+    const lamp = fract(at.mul(grid)).sub(0.5);
+    const dots = float(1).sub(smoothstep(0.25, 0.5, length(lamp)));
+    // Far away the lamps blend together; fade the mask out before it shimmers.
+    const detail = float(1).sub(smoothstep(0.3, 0.8, max(fwidth(at.x.mul(grid.x)), fwidth(at.y.mul(grid.y)))));
+    const seam = max(step(0.992, fract(at.x.mul(12))), step(0.985, fract(at.y.mul(3))));
+    return col.mul(mix(0.55, dots, detail)).mul(level).mul(float(1).sub(seam.mul(0.6)));
+  })();
+  return material;
 }
 
-/** Last pass on the big screen: lens fringing, vignette, grain and the impact punch. */
-export const gradeShader = {
-  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, punch: { value: 0 } },
-  vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-  fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float time, punch; varying vec2 vUv;
-    void main() {
-      vec2 c = vUv - 0.5;
-      float r2 = dot(c, c);
-      vec2 uv = vUv - c * punch * 0.035 * (1.0 - r2);
-      vec2 shift = c * (r2 * 0.0035 + punch * 0.02);
-      vec3 col = vec3(texture2D(tDiffuse, uv + shift).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - shift).b);
-      col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
-      col *= 1.0 - smoothstep(0.18, 0.75, r2) * 0.55;
-      col += (fract(sin(dot(vUv * 913.7 + fract(time), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.016;
-      col += punch * punch * 0.18;
-      gl_FragColor = vec4(col, 1.0);
-    }`,
-};
+export interface FaceMaterial { material: THREE.MeshStandardNodeMaterial; words: { value: THREE.Texture } }
 
-/** Softens what is far behind the stage, like a long lens, then adds the half-resolution haze. */
-export const hazeComposite = {
-  uniforms: { tDiffuse: { value: null }, tHaze: { value: null }, tDepth: { value: null }, focus: { value: 1 }, texel: { value: new THREE.Vector2() } },
-  vertexShader: gradeShader.vertexShader,
-  fragmentShader: `
-    uniform sampler2D tDiffuse, tHaze, tDepth; uniform vec2 texel; uniform float focus; varying vec2 vUv;
-    // Matches the camera's near and far planes.
-    float distanceAt(vec2 uv) { float z = texture2D(tDepth, uv).r * 2.0 - 1.0; return 24.0 / (120.1 - z * 119.9); }
-    void main() {
-      vec3 col = texture2D(tDiffuse, vUv).rgb;
-      float here = distanceAt(vUv);
-      float blur = smoothstep(17.0, 32.0, here) * focus;
-      if (blur > 0.02) {
-        float total = 1.0;
-        for (int i = 0; i < 9; i++) {
-          float a = float(i) * 2.39996, d = sqrt((float(i) + 0.5) / 9.0);
-          vec2 uv = vUv + vec2(cos(a), sin(a)) * d * blur * texel * 2.6;
-          // Things in focus must not smear into the background.
-          float w = smoothstep(15.0, 19.0, distanceAt(uv));
-          col += min(texture2D(tDiffuse, uv).rgb, vec3(4.0)) * w;
-          total += w;
-        }
-        col /= total;
-      }
-      vec3 haze = texture2D(tHaze, vUv).rgb * 0.4;
-      haze += (texture2D(tHaze, vUv + texel).rgb + texture2D(tHaze, vUv - texel).rgb
-        + texture2D(tHaze, vUv + vec2(texel.x, -texel.y)).rgb + texture2D(tHaze, vUv + vec2(-texel.x, texel.y)).rgb) * 0.15;
-      gl_FragColor = vec4(col + haze, 1.0);
-    }`,
-};
+/**
+ * The lit glass faces of the game board: a gradient, moving foil and a neon bevel, under real glass. All
+ * the tiles share it. Each carries where its words are on the sheet in `cell`, and in `face` whether
+ * it is a heading, a number of its own and how wide it is; how brightly it flashes is set on the tile.
+ */
+export function faceMaterial(time: any, sheet: THREE.Texture): FaceMaterial {
+  const cell = t.varying(t.attribute('cell', 'vec4'));
+  const face = t.varying(t.attribute('face', 'vec3'));
+  const flash = uniform(0).onObjectUpdate(({ object }: any) => object.userData.flash ?? 0);
+  const words = texture(sheet);
+  const [header, seed, aspect] = [face.x, face.y, face.z];
+  const q = uv().sub(0.5).mul(vec2(aspect, 1));
+  const half = vec2(aspect.div(2).sub(0.1), 0.4);
+  const d = length(max(abs(q).sub(half), 0)).sub(0.07);
+  const material = finish(new THREE.MeshStandardNodeMaterial({ metalness: 0.1, fog: false, envMapIntensity: 0.6 }), { scale: 2.5, bump: 0.02, wear: 0.1 }, float(0.16));
+  material.maskNode = d.lessThan(0.012);
+  const low = mix(vec3(0.006, 0.012, 0.11), vec3(0.12, 0.012, 0.2), header);
+  const high = mix(vec3(0.028, 0.09, 0.52), vec3(0.22, 0.07, 0.72), header);
+  material.colorNode = mix(low, high, uv().y).mul(0.5);
+  material.emissiveNode = Fn(() => {
+    const at = uv();
+    const col = mix(low, high, smoothstep(0, 1, at.y)).add(high.mul(0.7).mul(exp(dot(q, q).mul(-4)))).toVar();
+    col.mulAssign(sin(at.y.mul(160)).mul(0.07).add(0.93));
+    const facing = pow(float(1).sub(abs(dot(normalView, positionViewDirection))), 2);
+    const sweep = fract(time.mul(0.16).add(seed)).mul(4).sub(1.5);
+    const band = exp(pow(abs(at.x.add(at.y.mul(0.45)).sub(sweep).mul(6)), 2).negate());
+    const foil = cos(vec3(0, 0.33, 0.67).add(at.x.mul(0.6)).add(time.mul(0.05)).mul(6.2831)).mul(0.5).add(0.5);
+    col.addAssign(foil.mul(0.08).add(0.07).mul(band).add(foil.mul(facing).mul(0.18)));
+    const neon = mix(vec3(0.05, 0.6, 1), vec3(1, 0.1, 0.45), sin(time.mul(0.9).add(seed.mul(6)).add(at.x.mul(2))).mul(0.5).add(0.5));
+    col.assign(mix(col, neon.mul(1.5), smoothstep(-0.035, -0.004, d).mul(0.85)));
+    const ink = words.sample(cell.xy.add(at.mul(cell.zw)));
+    col.assign(mix(col, ink.rgb.mul(band.mul(0.12).add(1)), ink.a));
+    return col.add(flash.mul(vec3(1.6, 1.2, 0.5))).mul(0.92);
+  })();
+  return { material, words: words as unknown as { value: THREE.Texture } };
+}

@@ -1,5 +1,5 @@
 // Decides which stories make the show, and in which act, for a given length.
-import type { PlanPreview, Settings, Story } from '../shared/types.ts';
+import type { PlanPreview, QuestionStyle, SetStyle, Settings, Story } from '../shared/types.ts';
 import type { Act, Clue, Room, Show } from './room.ts';
 
 export type Rng = () => number;
@@ -47,7 +47,7 @@ export function selectStories(stories: Story[], limit: number, rng: Rng): Story[
 
 interface Split {
   final: Story | null;
-  match: Story[][];
+  match: { style: SetStyle; stories: Story[] }[];
   speed: Story[];
   boards: Story[][];
 }
@@ -62,15 +62,20 @@ function split(picked: Story[], settings: Settings, rng: Rng): Split {
   const full = picked.length >= capacity(settings);
   const n = pool.length;
 
-  const match: Story[][] = [];
+  const match: Split['match'] = [];
+  // A different kind of set each time, until they have all had a go.
+  const styles = shuffle<SetStyle>(['match', 'rapsheet', 'twice'], rng);
   const wantSets = full ? plan.match : Math.min(plan.match, Math.floor((n * 0.25) / 4 + 0.5));
   while (match.length < wantSets && pool.length >= 4) {
     const byAuthor = new Map<string, Story[]>();
     for (const s of pool) byAuthor.set(s.authorId, [...(byAuthor.get(s.authorId) ?? []), s]);
-    if (byAuthor.size < 4) break;
     // Draw from whoever has the most left, so nobody gets stranded.
-    const set = shuffle([...byAuthor.values()], rng).sort((a, b) => b.length - a.length).slice(0, 4).map((l) => l[0]!);
-    match.push(shuffle(set, rng));
+    const piles = shuffle([...byAuthor.values()], rng).sort((a, b) => b.length - a.length);
+    let style = styles[match.length % styles.length]!;
+    if (style === 'twice' && (piles.length < 3 || piles[0]!.length < 2)) style = 'match';
+    if (style !== 'twice' && piles.length < 4) break;
+    const set = style === 'twice' ? [piles[0]![0]!, piles[0]![1]!, piles[1]![0]!, piles[2]![0]!] : piles.slice(0, 4).map((l) => l[0]!);
+    match.push({ style, stories: shuffle(set, rng) });
     pool = pool.filter((s) => !set.includes(s));
   }
 
@@ -169,6 +174,17 @@ export function preview(room: Room): PlanPreview | null {
     total: stories.length,
     perPlayer: [Math.min(...per.values()), Math.max(...per.values())],
     minutes: Math.max(5, Math.round(seconds / 60)),
+    fills: { 20: capacity({ ...room.settings, minutes: 20 }), 40: capacity({ ...room.settings, minutes: 40 }), 60: capacity({ ...room.settings, minutes: 60 }), 90: capacity({ ...room.settings, minutes: 90 }) },
+  };
+}
+
+/** A question style for each story in a round, never the same twice running if it can be helped. */
+function stylist(rng: Rng) {
+  let last: QuestionStyle | null = null;
+  return (options: QuestionStyle[]) => {
+    const fresh = options.filter((o) => o !== last);
+    const pool = fresh.length ? fresh : options;
+    return (last = pool[Math.floor(rng() * pool.length)]!);
   };
 }
 
@@ -178,11 +194,12 @@ export function buildShow(room: Room, rng: Rng): Show {
   const titles = new Map(room.categories.map((c) => [c.id, c.title]));
   const clues: Show['clues'] = {};
 
-  const clue = (s: Story, value: number): string => {
+  const pick = stylist(rng);
+  const clue = (s: Story, value: number, styles: QuestionStyle[]): string => {
     const id = `c_${s.id}`;
     clues[id] = {
       id, storyId: s.id, authorId: s.authorId, category: titles.get(s.categoryId) ?? 'Mixed Bag',
-      text: s.text, photo: s.photo, value, special: false, used: false, dropped: false, suspects: [],
+      text: s.text, photo: s.photo, value, style: pick(styles), blank: s.blank ?? null, special: false, used: false, dropped: false, suspects: [],
     };
     return id;
   };
@@ -190,7 +207,7 @@ export function buildShow(room: Room, rng: Rng): Show {
   const boardAct = (stories: Story[], multiplier: number): Act => {
     const columns = columnsFor(stories, titles, rng).map((col) => ({
       title: col.title,
-      clueIds: col.stories.map((s, row) => clue(s, (row + 1) * 100 * multiplier)),
+      clueIds: col.stories.map((s, row) => clue(s, (row + 1) * 100 * multiplier, ['who', ...(s.photo ? ['evidence' as const] : []), ...(s.blank ? ['redacted' as const] : [])])),
     }));
     if (room.settings.doubles) {
       const ids = columns.flatMap((c) => (c.clueIds.length > 1 ? c.clueIds.slice(1) : c.clueIds));
@@ -201,10 +218,16 @@ export function buildShow(room: Room, rng: Rng): Show {
 
   const acts: Act[] = [];
   if (parts.boards[0]) acts.push(boardAct(parts.boards[0], 1));
-  if (parts.speed.length) acts.push({ kind: 'speed', clueIds: parts.speed.map((s) => clue(s, 200)), index: 0 });
-  if (parts.match.length) acts.push({ kind: 'match', sets: parts.match.map((set) => set.map((s) => clue(s, 200))), index: 0 });
+  if (parts.speed.length) acts.push({ kind: 'speed', clueIds: parts.speed.map((s) => clue(s, 200, ['who', 'verdict', 'versus'])), index: 0 });
+  if (parts.match.length) {
+    acts.push({
+      kind: 'match', index: 0, styles: parts.match.map((m) => m.style),
+      sets: parts.match.map((m) => m.stories.map((s) => clue(s, 200, ['who']))),
+      targets: parts.match.map((m) => (m.style === 'rapsheet' ? m.stories[Math.floor(rng() * 4)]!.authorId : null)),
+    });
+  }
   if (parts.boards[1]) acts.push(boardAct(parts.boards[1], 2));
-  if (parts.final) acts.push({ kind: 'final', clueId: clue(parts.final, 1000) });
+  if (parts.final) acts.push({ kind: 'final', clueId: clue(parts.final, 1000, ['slow']) });
 
   return {
     acts, act: 0, clues, pickerId: null, current: null, openedAt: 0, guesses: {}, result: null, step: 0,

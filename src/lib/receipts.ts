@@ -19,6 +19,7 @@ export function createReceipts() {
     dataDir: process.env.RECEIPTS_DATA_DIR || 'data/receipts',
     staticDir: resolve('dist-receipts'),
     account,
+    origin: process.env.PUBLIC_ORIGIN?.trim(),
     // The build copies public/ here.
     soundDir: resolve('dist/client/sounds/receipts'),
   });

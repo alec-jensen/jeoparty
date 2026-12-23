@@ -1,8 +1,8 @@
 import { BASE } from './base.ts';
 // The confession booth: one prompt at a time, so there is always something to write.
 import { useMemo, useRef, useState } from 'preact/hooks';
-import { DEFAULT_CATEGORIES, PROMPTS } from '../shared/prompts.ts';
-import { MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, type Story, type View } from '../shared/types.ts';
+import { DEFAULT_CATEGORIES, DIGS, OPENERS, PROMPTS } from '../shared/prompts.ts';
+import { MAX_BLANK_CHARS, MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, type Story, type View } from '../shared/types.ts';
 import { api, preparePhoto, type Room } from './lib.ts';
 import { sfx } from './sound.ts';
 import { stage } from './stage.tsx';
@@ -11,9 +11,45 @@ const emoji = (id: string) => DEFAULT_CATEGORIES.find((c) => c.id === id)?.emoji
 
 const shuffled = <T,>(items: T[]) => items.map((v) => [Math.random(), v] as const).sort((a, b) => a[0] - b[0]).map(([, v]) => v);
 
+/** How much of a story is there: one point for each thing a good one has, and one for length. */
+function depth(text: string) {
+  if (text.trim().length < 12) return { score: 0, ask: null };
+  const missing = DIGS.filter((d) => !d.has.test(text));
+  return { score: DIGS.length - missing.length + (text.trim().length > 70 ? 1 : 0), ask: missing };
+}
+
+/** Reads over their shoulder and asks for the part they left out. */
+function Dig({ text }: { text: string }) {
+  const [turn, setTurn] = useState(0);
+  const { score, ask } = depth(text);
+  if (!ask) return null;
+  const most = DIGS.length + 1;
+  const next = ask.length ? ask[turn % ask.length]! : null;
+  const question = next && next.ask[Math.floor(turn / ask.length) % next.ask.length];
+  return (
+    <div class="dig">
+      <span class="dig-heat" aria-label={`${score} out of ${most}`}>{Array.from({ length: most }, (_, i) => <i key={i} class={i < score ? 'on' : ''}>🌶️</i>)}</span>
+      <p>{!question || score >= most - 1 ? 'Oh, that’s good. File it before you lose your nerve.' : question}</p>
+      {question && score < most - 1 && <button type="button" class="tiny" onClick={() => { sfx.flip(); setTurn((n) => n + 1); }}>Ask me something else</button>}
+    </div>
+  );
+}
+
 export function Stories({ view, room, token }: { view: View; room: Room; token: string }) {
   const deck = useMemo(
-    () => shuffled(Object.entries(PROMPTS).flatMap(([categoryId, list]) => list.map((prompt) => ({ categoryId, prompt })))),
+    // Easy ones first, then a mix that leans further in the more they have shared.
+    () => {
+      const tiers = [0, 1, 2].map((tier) => shuffled(Object.entries(PROMPTS).flatMap(([categoryId, levels]) => levels[tier]!.map((prompt) => ({ categoryId, prompt, tier })))));
+      const told = view.players.find((p) => p.id === view.me!.id)!.storyCount;
+      const order = told ? [1, 2] : [0, 0, 1, 1, 2];
+      const deck: (typeof tiers)[number] = [];
+      for (let i = 0; tiers.some((t) => t.length); i++) {
+        const want = order[i] ?? [2, 1, 2, 0][(i - order.length) % 4]!;
+        const from = [want, 2, 1, 0].find((t) => tiers[t]!.length)!;
+        deck.push(tiers[from]!.pop()!);
+      }
+      return deck;
+    },
     [],
   );
   const [at, setAt] = useState(0);
@@ -22,10 +58,13 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const [text, setText] = useState('');
   /** undefined: unchanged · null: removed · string: new data URL */
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
+  /** First and last word to black out. */
+  const [ink, setInk] = useState<[number, number] | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
   const booth = useRef<HTMLFormElement>(null);
 
   const stories = view.me!.stories;
@@ -37,6 +76,17 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const current = stories.find((s) => s.id === editing);
   const preview = photo === undefined ? current?.photo && `${BASE}/uploads/${current.photo}` : photo;
   const full = !editing && total >= MAX_STORIES;
+  const words = [...text.matchAll(/\S+/g)].map((m) => ({ word: m[0], from: m.index!, to: m.index! + m[0].length }));
+  // Leaves the full stop out of the ink.
+  const blank = ink && words[ink[1]] ? text.slice(words[ink[0]]!.from, words[ink[1]]!.to).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') : null;
+  function tapWord(i: number) {
+    sfx.select();
+    // Tapping next to the ink spreads it; tapping it again wipes it.
+    const next: [number, number] = ink && i === ink[1] + 1 ? [ink[0], i] : ink && i === ink[0] - 1 ? [i, ink[1]] : [i, i];
+    if (ink && i >= ink[0] && i <= ink[1]) return setInk(null);
+    const length = words[next[1]]!.to - words[next[0]]!.from;
+    setInk(length <= MAX_BLANK_CHARS && next[1] - next[0] < words.length - 1 ? next : [i, i]);
+  }
   const stars = stories.filter((s) => s.starred).length;
 
   function reset() {
@@ -44,6 +94,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
     setChosen(null);
     setText('');
     setPhoto(undefined);
+    setInk(null);
     setError('');
   }
 
@@ -58,6 +109,11 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
     setChosen(story.categoryId);
     setText(story.text);
     setPhoto(undefined);
+    const start = story.blank ? story.text.indexOf(story.blank) : -1;
+    const all = [...story.text.matchAll(/\S+/g)];
+    const first = all.findIndex((m) => m.index! + m[0].length > start);
+    const last = all.findIndex((m) => m.index! + m[0].length >= start + (story.blank?.length ?? 0));
+    setInk(start < 0 ? null : [first, last < 0 ? first : last]);
     booth.current?.scrollIntoView({ behavior: 'smooth' });
   }
 
@@ -66,7 +122,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
     setBusy(true);
     setError('');
     try {
-      await api(`/rooms/${view.code}/stories${editing ? `/${editing}` : ''}`, { token, body: { categoryId, text, photo } });
+      await api(`/rooms/${view.code}/stories${editing ? `/${editing}` : ''}`, { token, body: { categoryId, text, photo, blank } });
       if (!editing) {
         sfx.print();
         setTimeout(() => sfx.stamp(), 650);
@@ -121,6 +177,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
         {!editing && card && (
           <div class="prompt-card" key={`${card.prompt}${sent}`}>
             <span class="prompt-emoji">{emoji(card.categoryId)}</span>
+            {card.tier === 2 && <small class="deep">Deep end</small>}
             <p>{card.prompt}</p>
             <button type="button" class="ghost" onClick={shuffle}>🔀 Different prompt</button>
           </div>
@@ -128,13 +185,18 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
         <div class="panel stack">
           {editing && <h2>Edit story</h2>}
           <textarea
+            ref={box}
             value={text}
-            onInput={(e) => setText(e.currentTarget.value)}
-            placeholder="Spill it. Don't use your own name."
+            onInput={(e) => { setText(e.currentTarget.value); setInk(null); }}
+            placeholder="Spill it. Nobody sees this until the show, and even then they have to guess it's you."
             maxLength={MAX_STORY_CHARS}
             rows={4}
             aria-label="Your story"
           />
+          {!text && !editing && (
+            <div class="openers">{OPENERS.map((o) => <button type="button" class="tiny" key={o} onClick={() => { sfx.select(); setText(o); box.current?.focus(); }}>{o.trim()}…</button>)}</div>
+          )}
+          <Dig text={text} />
           <div class="row">
             <label class="select">
               <span class="sr">Category</span>
@@ -144,6 +206,13 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
             </label>
             <span class="muted grow right">{text.length}/{MAX_STORY_CHARS}</span>
           </div>
+
+          {words.length > 2 && (
+            <div class="ink">
+              <small>⬛ <b>Black out a word?</b> Optional. Tap the best word or phrase, and everyone has to spot the real one among fakes.</small>
+              <p>{words.map((w, i) => <button type="button" key={i} class={ink && i >= ink[0] && i <= ink[1] ? 'word on' : 'word'} aria-pressed={!!ink && i >= ink[0] && i <= ink[1]} onClick={() => tapWord(i)}>{w.word}</button>)}</p>
+            </div>
+          )}
 
           <input ref={fileInput} type="file" accept="image/*" hidden onChange={choosePhoto} />
           {preview ? (
@@ -183,7 +252,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
                   ★
                 </button>
                 <div class="grow">
-                  <small>{emoji(s.categoryId)} {view.categories.find((c) => c.id === s.categoryId)?.title}{s.photo && ' · 📸'}{s.played && ' · already aired'}</small>
+                  <small>{emoji(s.categoryId)} {view.categories.find((c) => c.id === s.categoryId)?.title}{s.photo && ' · 📸'}{s.blank && ' · ⬛'}{s.played && ' · already aired'}</small>
                   <p>{s.text}</p>
                 </div>
                 <button class="icon" aria-label="Edit" onClick={() => edit(s)}>✏️</button>

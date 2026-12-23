@@ -11,6 +11,7 @@
     "check": "astro check",
     "test": "vitest run",
     "playtest": "npm run build && tsx scripts/playtest.mjs",
+    "playtest:dev": "node --import tsx --watch-path=receipts/server --watch-path=receipts/shared --watch-path=src/lib --watch-path=server.mjs --watch-preserve-output scripts/playtest.mjs --dev",
     "check:receipts": "tsc -p receipts"
   },
   "repository": {

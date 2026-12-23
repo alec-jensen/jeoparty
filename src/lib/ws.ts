@@ -521,15 +521,17 @@ export function initWebSockets(server: import('node:http').Server) {
   const wss = new WebSocketServer({ noServer: true });
 
   server.on('upgrade', (request, socket, head) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-    if (url.pathname !== '/ws') return;
+    // Compared as text: a malformed address or Host header would make URL throw and take the server down.
+    if ((request.url ?? '').split('?')[0] !== '/ws') return;
     wss.handleUpgrade(request, socket, head, (ws) => {
       wss.emit('connection', ws, request);
     });
   });
 
   wss.on('connection', async (ws, req: IncomingMessage) => {
-    const requestUrl = new URL(req.url ?? '/', `http://${req.headers.host}`);
+    // Without this, one garbled message from anyone stops the whole server.
+    ws.on('error', () => ws.terminate());
+    const requestUrl = new URL(`http://local${req.url ?? '/'}`);
     const gameIdRaw = requestUrl.searchParams.get('gameId');
     if (!gameIdRaw) return ws.close();
     const gameId = gameIdRaw.toUpperCase().trim();

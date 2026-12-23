@@ -1,5 +1,5 @@
 import { BASE } from './base.ts';
-import { render } from 'preact';
+import { Component, render, type ComponentChildren } from 'preact';
 import '@fontsource/anton/400.css';
 import '@fontsource/space-grotesk/400.css';
 import '@fontsource/space-grotesk/500.css';
@@ -11,6 +11,7 @@ import { Home } from './Home.tsx';
 import { Party } from './Party.tsx';
 import { sfx, unlockAudio } from './sound.ts';
 import { Tv } from './Tv.tsx';
+import { Notice } from './ui.tsx';
 
 // Browsers only allow sound after a touch; take the first one.
 addEventListener('pointerdown', (e) => {
@@ -39,4 +40,23 @@ function App() {
   return <Home />;
 }
 
-render(<App />, document.getElementById('app')!);
+/** If a screen ever crashes, start the page over rather than leave someone looking at nothing. */
+class Rescue extends Component<{ children: ComponentChildren }, { broken: boolean }> {
+  state = { broken: false };
+  componentDidCatch(err: unknown) {
+    console.error('The page broke:', err);
+    this.setState({ broken: true });
+    try {
+      // Once in a while, not in a loop.
+      if (Date.now() - Number(sessionStorage.getItem('rc:rescued')) < 30_000) return;
+      sessionStorage.setItem('rc:rescued', String(Date.now()));
+      setTimeout(() => location.reload(), 1200);
+    } catch {}
+  }
+  render() {
+    if (!this.state.broken) return this.props.children;
+    return <main class="page"><Notice title="That wasn't supposed to happen"><p>Your place in the show is safe.</p><button class="cta" onClick={() => location.reload()}>Carry on</button></Notice></main>;
+  }
+}
+
+render(<Rescue><App /></Rescue>, document.getElementById('app')!);

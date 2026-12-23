@@ -1,6 +1,6 @@
 import { BASE } from './base.ts';
 import { useEffect, useState } from 'preact/hooks';
-import { api, forgetToken, loadToken, saveToken, useRoom } from './lib.ts';
+import { api, forgetToken, loadToken, saveToken, useAwake, useRoom } from './lib.ts';
 import { Lobby } from './Lobby.tsx';
 import { Play } from './Play.tsx';
 import { Backdrop, useScene } from './stage.tsx';
@@ -17,7 +17,22 @@ function Join({ code, onJoined }: { code: string; onJoined: (token: string) => v
   const [busy, setBusy] = useState(false);
   useScene({ kind: 'ambient', mood: 'lobby' });
 
-  useEffect(() => { api(`/rooms/${code}`).then(setInfo).catch(() => setMissing(true)); }, [code]);
+  const [away, setAway] = useState(false);
+  // Kept fresh, so a name frees up here as soon as it does on the server.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const load = () => api(`/rooms/${code}`).then(
+      (got) => { setInfo(got); setAway(false); return true; },
+      (err: { status?: number }) => {
+        if (err.status === 404) setMissing(true);
+        else setAway(true);
+        return err.status !== 404;
+      },
+    ).then((more) => { if (more && !stopped) timer = setTimeout(load, 3000); });
+    void load();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [code]);
 
   async function enter(path: 'join' | 'claim', body: unknown) {
     setBusy(true);
@@ -40,6 +55,7 @@ function Join({ code, onJoined }: { code: string; onJoined: (token: string) => v
       ) : (
         <>
           {info && <p class="tagline"><em>{info.host}</em> wants your dirt.<br /><span class="muted">{info.players} already in</span></p>}
+          {away && <div class="banner" role="status">Can't reach the show. Trying again…</div>}
           <SoundNote />
           {info && info.cast.length > 0 && !fresh ? (
             <section class="panel stack">
@@ -79,6 +95,7 @@ export function Party({ code }: { code: string }) {
   });
   const room = useRoom(code, token, !!token);
   const { view } = room;
+  useAwake(!!view && view.open && view.phase !== 'over');
 
   useEffect(() => {
     if (room.gone) forgetToken(code);
@@ -90,7 +107,7 @@ export function Party({ code }: { code: string }) {
   else if (!view?.me) content = <main class="page"><Notice title="Connecting…" /></main>;
   else {
     content = (
-      <main class="page">
+      <main class={view.phase === 'lobby' ? 'page' : 'page playing'}>
         {!room.connected && <div class="banner" role="status">Reconnecting…</div>}
         {view.phase === 'lobby' && <SoundNote />}
         {view.phase === 'lobby' ? <Lobby view={view} room={room} token={token} /> : <Play view={view} room={room} />}

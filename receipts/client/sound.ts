@@ -1,15 +1,18 @@
-// Effects and most of the music are synthesized here. A file in public/sounds/receipts named after a
-// sound (see the README there) is played instead of the built-in one.
+// Plays the recordings in public/sounds/receipts (see the README there), and nothing else: no sound is
+// ever generated. One without a recording stays silent.
 import { haptic, type Haptic } from '../../src/scripts/haptics.ts';
 import { BASE } from './base.ts';
+import { follow, meter } from './meter.ts';
 import { useEffect, useRef } from 'preact/hooks';
-import type { View } from '../shared/types.ts';
+import { FINALE, type View } from '../shared/types.ts';
 import { stage } from './stage.tsx';
 
 let ctx: AudioContext | null = null;
 let master: GainNode;
-let verb: ConvolverNode;
-let noiseBuffer: AudioBuffer;
+let analyser: AnalyserNode;
+let musicLevel: GainNode;
+/** Everything ends up here on its way out. */
+let out: GainNode;
 
 const read = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const write = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch {} };
@@ -30,41 +33,46 @@ export function unlockAudio() {
     master = ctx.createGain();
     master.gain.value = audio.muted ? 0 : 0.8;
     const limiter = ctx.createDynamicsCompressor();
-    master.connect(limiter).connect(ctx.destination);
-    // A generated room reverb, so the effects sound like a studio.
-    const impulse = ctx.createBuffer(2, ctx.sampleRate * 1.6, ctx.sampleRate);
-    for (let c = 0; c < 2; c++) {
-      const data = impulse.getChannelData(c);
-      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length) ** 3;
-    }
-    verb = ctx.createConvolver();
-    verb.buffer = impulse;
-    const wet = ctx.createGain();
-    wet.gain.value = 0.22;
-    verb.connect(wet).connect(master);
-    noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-    const n = noiseBuffer.getChannelData(0);
-    for (let i = 0; i < n.length; i++) n[i] = Math.random() * 2 - 1;
+    out = ctx.createGain();
+    out.channelCount = 2;
+    out.channelCountMode = 'explicit';
+    out.connect(ctx.destination);
+    master.connect(limiter).connect(out);
+    meter.listen = standSpeakers(ctx);
+    // Listens in on everything, for the speakers and lights on the set.
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.55;
+    master.connect(analyser);
+    follow(analyser);
+    meter.firework = firework;
+    musicLevel = ctx.createGain();
+    musicLevel.connect(out);
+    musicLevel.connect(analyser);
     void loadOwnSounds();
   }
   void ctx.resume();
+  measureMusic();
   // Browsers only let audio start from a tap, so a track refused earlier gets another go here.
   if (player?.paused && playing) void player.play().catch(() => {});
 }
 
-// ── Your own files ─────────────────────────────────────────────────────────
+// Laptops and phones suspend sound when they sleep, and don't always bring it back.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void ctx?.resume(); });
+
+// ── The recordings ─────────────────────────────────────────────────────────
 
 /** Sound name to file URL, for whatever is in public/sounds/receipts. */
 const files = new Map<string, string>();
 const buffers = new Map<string, AudioBuffer>();
 /** Music is streamed, and can come as a numbered set: round-1, round-2… */
-const MUSIC = /^(lobby|round|think|speed|final)(-\d+)?$/;
+const MUSIC = /^(lobby|round|think|speed|final|victory)(-\d+)?$/;
 
 /** The files for a sound: `name`, or `name-1`, `name-2`… Uncut `-full` originals are never used. */
 const variants = (name: string) => [...files.keys()].filter((k) => k === name || (k.startsWith(`${name}-`) && /^\d+$/.test(k.slice(name.length + 1)))).sort();
 
 let listing: Promise<void> | null = null;
-/** Music waits for this, so the built-in track doesn't start and then get swapped out. */
+/** Music waits for this, to know which tracks there are. */
 let listed = false;
 
 function listOwnSounds() {
@@ -85,150 +93,106 @@ async function loadOwnSounds() {
     await listOwnSounds();
     await Promise.all([...files].filter(([name]) => !MUSIC.test(name) && !name.endsWith('-full')).map(async ([name, url]) => {
       buffers.set(name, await ctx!.decodeAudioData(await (await fetch(url)).arrayBuffer()));
+      // The tap that first allows sound is over before the files arrive, so catch up if it was just now.
+      const sound = [...missed].find(([want]) => variants(want).includes(name));
+      if (!sound) return;
+      missed.delete(sound[0]);
+      if (performance.now() - sound[1] < 900) playFile(sound[0]);
     }));
   } catch (err) {
     console.warn('Could not load custom sounds', err);
   }
 }
 
-function playFile(name: string): boolean {
+/** Sounds asked for before they had loaded, and when. */
+const missed = new Map<string, number>();
+
+interface How { /** Seconds into the recording to start at. */ from?: number; rate?: number; gain?: number }
+
+function playFile(name: string, { from = 0, rate = 1, gain = 1 }: How = {}) {
   const names = variants(name);
   const buffer = buffers.get(names[Math.floor(Math.random() * names.length)] ?? '');
-  if (!buffer || !ctx) return false;
-  if (!audio.muted) {
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.connect(master);
-    src.start();
-  }
-  return true;
-}
-
-interface ToneOptions { type?: OscillatorType; vol?: number; to?: number; wet?: boolean; attack?: number }
-
-function tone(freq: number, at: number, len: number, o: ToneOptions = {}) {
-  if (!ctx || audio.muted) return;
-  const t = ctx.currentTime + at;
-  const osc = ctx.createOscillator();
-  const gain = ctx.createGain();
-  osc.type = o.type ?? 'triangle';
-  osc.frequency.setValueAtTime(freq, t);
-  if (o.to) osc.frequency.exponentialRampToValueAtTime(o.to, t + len);
-  gain.gain.setValueAtTime(0.0001, t);
-  gain.gain.exponentialRampToValueAtTime(o.vol ?? 0.18, t + (o.attack ?? 0.012));
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + len);
-  osc.connect(gain).connect(master);
-  if (o.wet) gain.connect(verb);
-  osc.start(t);
-  osc.stop(t + len + 0.05);
-}
-
-interface NoiseOptions { vol?: number; type?: BiquadFilterType; freq?: number; to?: number; q?: number; wet?: boolean; attack?: number }
-
-function noise(at: number, len: number, o: NoiseOptions = {}) {
-  if (!ctx || audio.muted) return;
-  const t = ctx.currentTime + at;
+  if (!buffer || !ctx) return void missed.set(name, performance.now());
+  if (audio.muted) return;
   const src = ctx.createBufferSource();
-  src.buffer = noiseBuffer;
-  src.loop = true;
-  const filter = ctx.createBiquadFilter();
-  filter.type = o.type ?? 'bandpass';
-  filter.frequency.setValueAtTime(o.freq ?? 1500, t);
-  if (o.to) filter.frequency.exponentialRampToValueAtTime(o.to, t + len);
-  filter.Q.value = o.q ?? 0.8;
-  const gain = ctx.createGain();
-  gain.gain.setValueAtTime(0.0001, t);
-  gain.gain.exponentialRampToValueAtTime(o.vol ?? 0.2, t + (o.attack ?? 0.008));
-  gain.gain.exponentialRampToValueAtTime(0.0001, t + len);
-  src.connect(filter).connect(gain).connect(master);
-  if (o.wet) gain.connect(verb);
-  src.start(t, Math.random());
-  src.stop(t + len + 0.05);
+  src.buffer = buffer;
+  src.playbackRate.value = rate;
+  if (gain === 1) src.connect(master);
+  else src.connect(new GainNode(ctx, { gain })).connect(master);
+  src.start(0, from);
+  if (SOLO.has(name)) hush(Math.min(QUIET[name] ?? 99, buffer.duration - from));
 }
 
-const notes = (freqs: number[], step: number, len: number, o?: ToneOptions, at = 0) =>
-  freqs.forEach((f, i) => tone(f, at + i * step, len, o));
+/** Recordings with a long tail give the music back sooner than their full length. */
+const QUIET: Record<string, number> = { doubledown: 2.6, riser: 8.5 };
+/** Big moments that the music makes way for. Quick ones play over it. */
+const SOLO = new Set(['act', 'fanfare', 'reveal', 'airhorn', 'drumroll', 'applause', 'alarm', 'correct', 'wrong', 'fooled', 'doubledown', 'riser']);
+let quietUntil = 0;
 
-const synth = {
-  tap: () => tone(620, 0, 0.06, { type: 'sine', vol: 0.09, to: 420 }),
-  select: () => notes([660, 990], 0.05, 0.1, { type: 'square', vol: 0.05 }),
-  join: () => { tone(330, 0, 0.14, { to: 880, type: 'sine', vol: 0.2, wet: true }); tone(1320, 0.11, 0.2, { vol: 0.08, wet: true }); },
-  whoosh: () => noise(0, 0.5, { freq: 300, to: 4500, q: 1.2, vol: 0.22, attack: 0.2, wet: true }),
-  flip: () => noise(0, 0.11, { type: 'highpass', freq: 2500, vol: 0.14 }),
-  deal: (n = 5) => { for (let i = 0; i < n; i++) noise(i * 0.07, 0.08, { type: 'highpass', freq: 1800 + i * 200, vol: 0.12 }); },
-  lock: () => { tone(520, 0, 0.09, { type: 'square', vol: 0.07 }); tone(1040, 0.05, 0.16, { vol: 0.12, wet: true }); },
-  coins: () => { for (let i = 0; i < 9; i++) tone(1800 + Math.random() * 1600, i * 0.045, 0.14, { type: 'sine', vol: 0.09, wet: true }); },
-  print: () => { for (let i = 0; i < 18; i++) noise(i * 0.035, 0.028, { freq: 3200 + (i % 3) * 500, q: 6, vol: 0.2 }); },
-  stamp: () => {
-    tone(130, 0, 0.35, { to: 40, type: 'sine', vol: 0.6 });
-    noise(0, 0.16, { type: 'lowpass', freq: 2400, to: 200, vol: 0.55, wet: true });
-  },
-  drumroll: () => {
-    for (let i = 0; i < 44; i++) noise(i * 0.05, 0.07, { freq: 220 + (i % 2) * 60, q: 0.9, vol: 0.06 + i * 0.006 });
-  },
-  cymbal: () => noise(0, 1.6, { type: 'highpass', freq: 5000, vol: 0.2, wet: true }),
-  reveal: () => {
-    sfx.stamp();
-    sfx.cymbal();
-    notes([523, 659, 784, 1047], 0.02, 0.9, { type: 'sawtooth', vol: 0.06, wet: true }, 0.03);
-  },
-  correct: () => notes([784, 1047, 1319, 1568], 0.07, 0.3, { vol: 0.14, wet: true }),
-  wrong: () => notes([311, 294, 277, 196], 0.17, 0.28, { type: 'sawtooth', vol: 0.1, to: 180 }),
-  applause: () => { for (let i = 0; i < 110; i++) noise(Math.random() * 2.2, 0.05, { freq: 900 + Math.random() * 2200, q: 1.5, vol: 0.05 + Math.random() * 0.07, wet: true }); },
-  tick: (urgent = false) => tone(urgent ? 1500 : 1100, 0, 0.05, { type: 'sine', vol: urgent ? 0.16 : 0.08 }),
-  heartbeat: () => { tone(70, 0, 0.18, { type: 'sine', vol: 0.45, to: 45 }); tone(62, 0.2, 0.2, { type: 'sine', vol: 0.3, to: 40 }); },
-  alarm: () => [0, 0.14, 0.28, 0.42].forEach((at) => tone(1760, at, 0.09, { type: 'square', vol: 0.08 })),
-  airhorn: () => [0, 0.22, 0.44].forEach((at, i) => [349, 440, 523].forEach((f) => tone(f, at, i === 2 ? 0.7 : 0.17, { type: 'sawtooth', vol: 0.07, wet: true }))),
-  act: () => {
-    sfx.whoosh();
-    tone(55, 0.35, 0.9, { type: 'sine', vol: 0.5 });
-    notes([262, 330, 392, 523], 0.09, 0.5, { type: 'square', vol: 0.07, wet: true }, 0.35);
-    noise(0.35, 1, { type: 'highpass', freq: 4000, vol: 0.12, wet: true });
-  },
-  yourTurn: () => notes([587, 880, 1175], 0.09, 0.22, { vol: 0.16, wet: true }),
-  fanfare: () => {
-    notes([523, 523, 523, 659], 0.14, 0.2, { type: 'square', vol: 0.09, wet: true });
-    notes([784, 659, 784, 1047], 0.16, 0.3, { type: 'square', vol: 0.09, wet: true }, 0.62);
-    [523, 659, 784, 1047].forEach((f) => tone(f, 1.3, 1.6, { type: 'sawtooth', vol: 0.05, wet: true }));
-  },
-};
+/** Fades the music out now, and back in once the longest of these sounds has finished. */
+function hush(seconds: number) {
+  const now = ctx!.currentTime;
+  quietUntil = Math.max(quietUntil, now + seconds);
+  musicLevel.gain.cancelScheduledValues(now);
+  musicLevel.gain.setTargetAtTime(0, now, 0.05);
+  musicLevel.gain.setTargetAtTime(1, quietUntil, 0.4);
+}
+
+const SOUNDS = [
+  'tap', 'select', 'join', 'whoosh', 'flip', 'deal', 'lock', 'coins', 'print', 'stamp', 'drumroll', 'reveal', 'correct', 'wrong',
+  'applause', 'tick', 'alarm', 'airhorn', 'act', 'yourTurn', 'fanfare', 'doubleDown', 'fooled', 'streak', 'perfect', 'award',
+] as const;
+type Sound = (typeof SOUNDS)[number];
 
 /** What a phone feels for each sound. On a computer these do nothing. */
-const FEEL: Partial<Record<keyof typeof synth, Haptic>> = {
+const FEEL: Partial<Record<Sound, Haptic>> = {
   tap: 'tap', select: 'select', lock: 'lock', flip: 'clue', coins: 'coins', stamp: 'stamp',
   yourTurn: 'yourturn', correct: 'correct', wrong: 'wrong', fanfare: 'win',
 };
 
-export const sfx = Object.fromEntries(
-  Object.entries(synth).map(([name, built]) => [name, (arg?: never) => {
-    const feel = FEEL[name as keyof typeof synth];
-    if (feel) haptic(feel);
-    if (!playFile(name.toLowerCase())) (built as (a?: never) => void)(arg);
-  }]),
-) as typeof synth;
+export const sfx = Object.fromEntries(SOUNDS.map((name) => [name, () => {
+  const feel = FEEL[name];
+  if (feel) haptic(feel);
+  playFile(name.toLowerCase());
+}])) as Record<Sound, () => void>;
+
+/** How far into the riser its big hit lands. */
+const PEAK = 6.9;
+/** The build-up before an answer, started so that it peaks exactly as the answer drops. */
+export const riser = (seconds: number) => playFile('riser', { from: Math.max(0, PEAK - seconds) });
+
+let lastFirework = 0;
+/** A firework leaving the ground, and then going off: one bang and its crackle, layered. */
+export const firework = {
+  up() {
+    // A sky full of them would only be noise.
+    if (!ctx || ctx.currentTime - lastFirework < 0.4) return;
+    lastFirework = ctx.currentTime;
+    playFile('firework-scream', { rate: 0.92 + Math.random() * 0.25, gain: 0.3 });
+  },
+  burst() {
+    const rate = 0.88 + Math.random() * 0.24;
+    playFile('firework-single', { rate, gain: 0.55 });
+    playFile('firework-crackle', { rate, gain: 0.6 });
+  },
+};
 
 // ── Music ──────────────────────────────────────────────────────────────────
 
 /** `pick` and `clue` are a normal round: the board, and a clue on it. */
-export type Track = 'house' | 'pick' | 'clue' | 'think' | 'rush' | 'verdict' | null;
+export type Track = 'house' | 'pick' | 'clue' | 'think' | 'rush' | 'verdict' | 'victory' | null;
 
-const LOOPS = {
-  think: { bpm: 96, bass: [110, 0, 110, 0, 98, 0, 98, 131], lead: [440, 0, 523, 0, 392, 0, 494, 0], hat: false },
-  rush: { bpm: 156, bass: [147, 147, 175, 147, 196, 147, 175, 131], lead: [587, 698, 0, 784, 0, 698, 587, 0], hat: true },
-  verdict: { bpm: 72, bass: [73, 0, 0, 0, 69, 0, 0, 0], lead: [294, 0, 311, 0, 294, 0, 277, 0], hat: false },
-};
-
-/** For each moment: which of your files to use (first that exists), and what plays without any. */
+/** Which recordings each moment uses: the first of these that exists. */
 const SOURCES = {
-  house: { own: ['lobby'], built: 'bg' },
-  pick: { own: ['round', 'lobby'], built: 'bg' },
-  clue: { own: ['round', 'think'], built: 'think' },
-  think: { own: ['think'], built: 'think' },
-  rush: { own: ['speed'], built: 'rush' },
-  verdict: { own: ['final'], built: 'verdict' },
+  house: ['lobby'],
+  pick: ['round', 'lobby'],
+  clue: ['round', 'think'],
+  think: ['think', 'round'],
+  rush: ['speed'],
+  verdict: ['final'],
+  victory: ['victory', 'lobby'],
 } as const;
 
-let timer: ReturnType<typeof setInterval> | null = null;
 let player: HTMLAudioElement | null = null;
 /** What is sounding now, so moving between moments that share music doesn't restart it. */
 let playing = '';
@@ -237,65 +201,100 @@ let wanted: Track = null;
 /** Where each set of tracks had got to. */
 const places = new Map<string, { index: number; time: number }>();
 
+/**
+ * Plays the left and right channels out of the stacks on either side of the set, as heard from the
+ * camera. Until a set asks for it by calling this, sound is plain stereo.
+ */
+function standSpeakers(audioContext: AudioContext) {
+  let placed = false;
+  return (at: { x: number; y: number; z: number }, facing: { x: number; y: number; z: number }) => {
+    if (!placed) {
+      placed = true;
+      const sides = audioContext.createChannelSplitter(2);
+      out.disconnect();
+      out.connect(sides);
+      [-1, 1].forEach((side, channel) => {
+        const speaker = new PannerNode(audioContext, {
+          panningModel: 'equalpower', distanceModel: 'inverse', refDistance: 22, rolloffFactor: 1.6,
+          // Set wider than the stacks look: true to scale, they'd be almost on top of each other.
+          positionX: side * 17, positionY: 0.4, positionZ: -7.2,
+        });
+        // Each stack only gets half the signal, so give back what the split takes away.
+        const lift = new GainNode(audioContext, { gain: 1.4 });
+        sides.connect(speaker, channel).connect(lift).connect(audioContext.destination);
+      });
+    }
+    const { listener, currentTime } = audioContext;
+    const set = (name: 'positionX' | 'positionY' | 'positionZ' | 'forwardX' | 'forwardY' | 'forwardZ', value: number) => listener[name]?.setTargetAtTime(value, currentTime, 0.03);
+    set('positionX', at.x);
+    set('positionY', at.y);
+    set('positionZ', at.z);
+    set('forwardX', facing.x);
+    set('forwardY', facing.y);
+    set('forwardZ', facing.z);
+  };
+}
+
+let measured = false;
+/** Sends the music player through the audio graph, once both exist, so it can be faded and measured. */
+function measureMusic() {
+  if (measured || !ctx || !player) return;
+  measured = true;
+  const source = ctx.createMediaElementSource(player);
+  source.connect(musicLevel);
+}
+
 export function music(track: Track) {
   wanted = track;
   if (!listed) {
     if (track) void listOwnSounds();
     return;
   }
-  const source = track && !audio.muted ? SOURCES[track] : null;
-  const name = source?.own.find((n) => variants(n).length);
-  const key = !source ? '' : name ?? source.built;
+  const key = (track && !audio.muted && SOURCES[track].find((n) => variants(n).length)) || '';
   if (key === playing) return;
   const old = places.get(playing);
   if (old && player) old.time = player.currentTime;
   playing = key;
-  if (timer) clearInterval(timer);
-  timer = null;
   player?.pause();
   if (!key) return;
 
-  if (name || key === 'bg') {
-    const list = name ? variants(name).map((n) => files.get(n)!) : [1, 2, 3, 4, 5, 6].map((n) => `/sounds/bg_music/${n}.mp3`);
-    let place = places.get(key);
-    if (!place) places.set(key, (place = { index: Math.floor(Math.random() * list.length), time: 0 }));
-    const here = place;
-    player ??= new Audio();
-    player.volume = 0.35;
-    player.loop = list.length === 1;
-    player.src = list[here.index % list.length]!;
-    player.currentTime = here.time;
-    player.onended = () => {
-      here.index = (here.index + 1) % list.length;
-      player!.src = list[here.index]!;
-      void player!.play().catch(() => {});
-    };
-    void player.play().catch(() => {});
-    return;
-  }
-  const loop = LOOPS[key as keyof typeof LOOPS];
-  const beat = 60 / loop.bpm / 2;
-  let step = 0;
-  timer = setInterval(() => {
-    const i = step++ % 8;
-    if (loop.bass[i]) tone(loop.bass[i]!, 0, beat * 1.4, { type: 'sine', vol: 0.16 });
-    if (loop.lead[i]) tone(loop.lead[i]!, 0, beat * 0.8, { type: 'triangle', vol: 0.04, wet: true });
-    if (loop.hat) noise(0, 0.04, { type: 'highpass', freq: 7000, vol: i % 2 ? 0.05 : 0.1 });
-    if (key === 'verdict' && i % 4 === 0) sfx.heartbeat();
-  }, beat * 1000);
+  const list = variants(key).map((n) => files.get(n)!);
+  let place = places.get(key);
+  if (!place) places.set(key, (place = { index: Math.floor(Math.random() * list.length), time: 0 }));
+  const here = place;
+  player ??= new Audio();
+  measureMusic();
+  player.volume = 0.35;
+  player.loop = list.length === 1;
+  player.src = list[here.index % list.length]!;
+  player.currentTime = here.time;
+  player.onended = () => {
+    here.index = (here.index + 1) % list.length;
+    player!.src = list[here.index]!;
+    void player!.play().catch(() => {});
+  };
+  player.onerror = () => {
+    // The connection dropped while streaming. Ask again once it may be back.
+    if (!playing) return;
+    playing = '';
+    setTimeout(() => music(wanted), 3000);
+  };
+  void player.play().catch(() => {});
 }
 
 // ── Cues ───────────────────────────────────────────────────────────────────
 
 /** Sound and 3D reactions to the game moving on. `big` is the shared screen. */
 export function useCues(view: View | null, big: boolean) {
-  const last = useRef<{ phase: string; players: number; answered: number; act: number; key: string } | null>(null);
+  const last = useRef<{ phase: string; players: number; asked: number; open: boolean; answered: number; act: number; key: string } | null>(null);
   useEffect(() => {
     if (!view) return;
     const now = {
       phase: view.phase,
       players: view.players.length,
-      answered: view.clue?.answeredIds.length ?? view.wager?.doneIds.length ?? view.vote?.doneIds.length ?? view.match?.doneIds.length ?? 0,
+      asked: view.players.filter((p) => p.online && !view.clue?.onTrialIds.includes(p.id)).length,
+      open: view.open,
+      answered: view.clue?.answeredIds.length ?? view.bluff?.doneIds.length ?? view.wager?.doneIds.length ?? view.vote?.doneIds.length ?? view.match?.doneIds.length ?? 0,
       act: view.act?.number ?? 0,
       key: `${view.phase}:${view.clue?.id ?? ''}:${view.act?.number ?? ''}`,
     };
@@ -304,22 +303,25 @@ export function useCues(view: View | null, big: boolean) {
     if (!before) return;
     if (big) {
       if (now.players > before.players) sfx.join();
+      if (now.open && !before.open) stage.burst('fireworks', 6);
       if (now.answered > before.answered) sfx.lock();
     }
     if (now.key === before.key) return;
     if (!big) {
       if (now.phase === 'intro' || now.phase === 'match' || now.phase === 'wager' || now.phase === 'vote') haptic('alert');
-      if (now.phase === 'over') haptic('win');
+      if (now.phase === 'over') setTimeout(() => haptic('win'), FINALE.winner);
     }
     switch (now.phase) {
       case 'intro': if (big) sfx.act(); break;
       // The answer is coming up without everyone having locked in: time ran out.
-      case 'reveal': if (big && before.phase === 'clue' && before.answered < before.players) sfx.alarm(); break;
-      case 'board': big ? sfx.deal(6) : view.pickerId === view.me?.id && sfx.yourTurn(); break;
+      case 'reveal': if (big && before.phase === 'clue' && before.answered < before.asked) sfx.alarm(); break;
+      case 'board': big ? sfx.deal() : view.pickerId === view.me?.id && sfx.yourTurn(); break;
+      case 'bluff': if (big) sfx.print(); else haptic('alert'); break;
       case 'clue': if (big) view.clue?.special ? sfx.airhorn() : sfx.print(); else sfx.flip(); break;
       case 'match': case 'wager': if (big) sfx.whoosh(); break;
       case 'vote': if (big) sfx.applause(); break;
-      case 'over': if (big) { sfx.fanfare(); sfx.applause(); } stage.burst('confetti'); setTimeout(() => stage.burst('coins'), 1800); break;
+      // The big screen announces the winner in its own time: see Finale.
+      case 'over': if (!big) setTimeout(() => stage.burst('confetti'), FINALE.winner); break;
     }
   });
 }
@@ -328,7 +330,7 @@ export function useTicks(msLeft: number | null, on: boolean, phone = false) {
   const second = msLeft === null ? null : Math.ceil(msLeft / 1000);
   useEffect(() => {
     if (on && second !== null && second > 0 && second <= 5) {
-      sfx.tick(second <= 3);
+      sfx.tick();
       if (phone) haptic(second <= 3 ? 'urgent' : 'tick');
     }
   }, [second, on]);

@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { AddressInfo } from 'node:net';
+import { connect as connectTcp, type AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createApp } from '../server/app.ts';
@@ -33,8 +33,8 @@ const call = async (path: string, body?: unknown, token?: string, method?: strin
   return { status: res.status, body: (await res.json()) as any };
 };
 
-async function connect(room: string, token?: string) {
-  const ws = new WebSocket(`ws://${base}/receipts/ws`);
+async function connect(room: string, token?: string, cookie = 'host=yes') {
+  const ws = new WebSocket(`ws://${base}/receipts/ws`, { headers: { Cookie: cookie } });
   const state: { view?: View; messages: ServerMessage[] } = { messages: [] };
   ws.on('message', (raw) => {
     const msg = JSON.parse(raw.toString()) as ServerMessage;
@@ -76,7 +76,18 @@ describe('server', () => {
     expect(JSON.stringify(tv.state.view)).not.toContain('story 0');
     expect(tv.state.view!.me).toBeNull();
 
-    tv.send({ type: 'start' }); // spectators can't act
+    tv.send({ type: 'start' }); // not until the lobby is open
+    await tv.until(() => tv.state.view!.canRun);
+    // The big screen is the host's alone.
+    for (const cookie of ['host=other', '']) expect((await connect(code, undefined, cookie)).state.messages).toEqual([{ type: 'gone', reason: 'private' }]);
+    a.send({ type: 'start' }); // not until the lobby is open
+    const guest = await connect(code, ben.token);
+    guest.send({ type: 'open', open: true });
+    guest.send({ type: 'start' });
+    await guest.until(() => guest.state.messages.filter((m) => m.type === 'error').length === 2);
+    expect(guest.state.view!).toMatchObject({ phase: 'lobby', open: false });
+    guest.ws.close();
+    a.send({ type: 'open', open: true });
     a.send({ type: 'start' });
     await a.until(() => a.state.view!.phase === 'intro');
     a.send({ type: 'next' });
@@ -90,10 +101,29 @@ describe('server', () => {
     await listen();
     const again = await connect(code, host.token);
     expect(again.state.view!.phase).toBe('clue');
-    again.send({ type: 'revealNow' });
+    // A tap made on an earlier step must not count on this one.
+    const { turn, clue } = again.state.view!;
+    again.send({ type: 'guess', pick: clue!.suspects[0], turn: turn - 1 });
+    again.send({ type: 'revealNow', turn: turn - 1 });
+    await again.until(() => again.state.messages.some((m) => m.type === 'error'));
+    expect(again.state.view!).toMatchObject({ phase: 'clue', clue: { myPick: null } });
+    again.send({ type: 'revealNow', turn });
     await again.until(() => again.state.view!.phase === 'reveal');
     again.ws.close();
   }, 20_000);
+
+  it('shrugs off malformed traffic', async () => {
+    const port = Number(base.split(':')[1]);
+    const upgrade = 'Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n';
+    for (const head of [`GET // HTTP/1.1\r\nHost: x\r\n${upgrade}`, `GET /receipts/ws HTTP/1.1\r\nHost: %%\r\n${upgrade}not a frame`]) {
+      await new Promise<void>((done) => {
+        const raw = connectTcp(port, '127.0.0.1', () => raw.end(head));
+        raw.on('error', () => {}).on('close', () => done()).resume();
+        raw.setTimeout(300, () => raw.destroy());
+      });
+    }
+    expect((await call('/config')).status).toBe(200);
+  });
 
   it('tells stale clients the game is gone', async () => {
     const c = await connect('ZZZZZ', 'nope');

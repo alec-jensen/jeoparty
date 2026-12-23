@@ -1,8 +1,8 @@
 import { BASE } from './base.ts';
 import { useEffect, useState } from 'preact/hooks';
 import type { Phase } from '../shared/types.ts';
-import { api, copyText, saveToken } from './lib.ts';
-import { music, sfx } from './sound.ts';
+import { api, copyText, joinLink, saveToken } from './lib.ts';
+import { sfx } from './sound.ts';
 import { Backdrop, useScene } from './stage.tsx';
 import { Toggles, Wordmark } from './ui.tsx';
 
@@ -15,10 +15,14 @@ function MyShows() {
   const [shows, setShows] = useState<Mine[]>([]);
   const [copied, setCopied] = useState('');
   const [error, setError] = useState('');
-  useEffect(() => { api<Mine[]>('/mine').then(setShows).catch(() => {}); }, []);
+  const [origin, setOrigin] = useState<string>();
+  useEffect(() => {
+    api<Mine[]>('/mine').then(setShows).catch(() => {});
+    api('/config').then((c) => setOrigin(c.origin)).catch(() => {});
+  }, []);
 
   async function copy(show: Mine) {
-    if (!(await copyText(`${location.origin}${BASE}/p/${show.code}`))) return;
+    if (!(await copyText(joinLink(show.code, origin)))) return;
     sfx.select();
     setCopied(show.code);
     setTimeout(() => setCopied(''), 1500);
@@ -50,6 +54,7 @@ function MyShows() {
             </small>
             <div class="row">
               <a class="button" href={`${BASE}/p/${s.code}`} onClick={() => saveToken(s.code, s.token)}>Open</a>
+              <a class="button" href={`${BASE}/tv/${s.code}`} target="_blank" rel="noreferrer">📺 Big screen</a>
               <button type="button" onClick={() => copy(s)}>{copied === s.code ? '✓ Copied' : 'Copy invite link'}</button>
               <button type="button" aria-label={`Delete show ${s.code}`} onClick={() => remove(s)}>Delete</button>
             </div>
@@ -70,11 +75,6 @@ export function Home() {
   const wide = innerWidth > 900;
   useScene({ kind: 'title', mood: 'lobby', title: 'RECEIPTS', y: 4.6, size: wide ? 0.19 : 0.1 });
 
-  // Browsers hold this back until the first click or tap; see unlockAudio.
-  useEffect(() => {
-    music('house');
-    return () => music(null);
-  }, []);
   useEffect(() => { api('/config').then((c) => setCanCreate(c.canCreate)).catch(() => {}); }, []);
 
   async function create(e: Event) {
@@ -92,7 +92,7 @@ export function Home() {
 
   return (
     <>
-      <Backdrop high={wide} />
+      <Backdrop high={false} />
       <Toggles />
       <nav class="modes" aria-label="Jeoparty">
         <a class="brand" href="/">JEOPARTY</a>

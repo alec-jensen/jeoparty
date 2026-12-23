@@ -9,12 +9,12 @@ export function startHomeScene(logo: HTMLElement) {
 
   // Phones mostly come here to type a code, so they skip the heavier set.
   if (innerWidth < 900) return;
-  void import('../../receipts/client/stage3d.ts').then(({ createStage }) => {
+  void import('../../receipts/client/stage3d.ts').then(async ({ createStage }) => {
     const canvas = document.createElement('canvas');
     canvas.className = 'hp-canvas';
     canvas.setAttribute('aria-hidden', 'true');
     try {
-      createStage(canvas, true, 'classic').set({ kind: 'ambient', mood: 'lobby' });
+      (await createStage(canvas, false, 'classic')).set({ kind: 'ambient', mood: 'lobby' });
     } catch (err) {
       console.warn('3D unavailable on this device', err);
       return;
