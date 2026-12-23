@@ -29,13 +29,14 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const booth = useRef<HTMLFormElement>(null);
 
   const stories = view.me!.stories;
+  const total = view.players.find((p) => p.id === view.me!.id)!.storyCount;
   const usable = deck.filter((d) => view.categories.some((c) => c.id === d.categoryId));
   const card = usable[at % Math.max(1, usable.length)];
   const categoryId = chosen && view.categories.some((c) => c.id === chosen) ? chosen : (card?.categoryId ?? view.categories[0]!.id);
   const category = view.categories.find((c) => c.id === categoryId)!;
   const current = stories.find((s) => s.id === editing);
   const preview = photo === undefined ? current?.photo && `${BASE}/uploads/${current.photo}` : photo;
-  const full = !editing && stories.length >= MAX_STORIES;
+  const full = !editing && total >= MAX_STORIES;
   const stars = stories.filter((s) => s.starred).length;
 
   function reset() {
@@ -106,14 +107,14 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   return (
     <section class="stack">
       <div class="meter">
-        <b>{stories.length}</b>
+        <b>{total}</b>
         <span>
-          {stories.length === 0 ? 'confessions yet. Start with one.'
-            : stories.length < 5 ? 'on file. More stories, better show.'
-            : stories.length < 12 ? 'on file. You’re a goldmine.'
+          {total === 0 ? 'confessions yet. Start with one.'
+            : total < 5 ? 'on file. More stories, better show.'
+            : total < 12 ? 'on file. You’re a goldmine.'
             : 'on file. Seek help.'}
         </span>
-        <div class="meter-bar"><div style={{ width: `${Math.min(100, (stories.length / 10) * 100)}%` }} /></div>
+        <div class="meter-bar"><div style={{ width: `${Math.min(100, (total / 10) * 100)}%` }} /></div>
       </div>
 
       <form class="booth" onSubmit={submit} ref={booth}>
@@ -161,6 +162,10 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
           {error && <div class="error">{error}</div>}
         </div>
       </form>
+
+      {view.me!.claimed && total > 0 && (
+        <p class="panel muted">Your filed stories are hidden here, in case someone else picked your name. To read or change them, use the browser you wrote them in.</p>
+      )}
 
       {stories.length > 0 && (
         <details class="panel" open={stories.length <= 3}>

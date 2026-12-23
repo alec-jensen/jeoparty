@@ -1,10 +1,9 @@
 // One JSON file per room plus a folder of photos. Nothing else to run.
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { ROOM_VERSION, type Room } from './room.ts';
 
-const ROOM_TTL_MS = 120 * 24 * 60 * 60 * 1000; // a semester
 export const PHOTO_NAME = /^[a-f0-9]{32}\.(jpg|png|webp)$/;
 
 export class Store {
@@ -70,13 +69,12 @@ export class Store {
     if (name && PHOTO_NAME.test(name)) rmSync(join(this.uploads, name), { force: true });
   }
 
-  sweep(now = Date.now()) {
-    for (const room of this.rooms.values()) {
-      if (now - room.touchedAt < ROOM_TTL_MS || room.players.some((p) => p.online)) continue;
-      for (const s of room.stories) this.deletePhoto(s.photo);
-      this.rooms.delete(room.code);
-      const file = join(this.roomDir, `${room.code}.json`);
-      if (existsSync(file)) rmSync(file);
-    }
+  /** Shows are kept until their host deletes them. This is the only thing that removes one. */
+  delete(room: Room) {
+    const photos = [...room.stories, ...Object.values(room.show?.clues ?? {})].map((s) => s.photo);
+    for (const photo of new Set(photos)) this.deletePhoto(photo);
+    this.rooms.delete(room.code);
+    this.dirty.delete(room.code);
+    rmSync(join(this.roomDir, `${room.code}.json`), { force: true });
   }
 }

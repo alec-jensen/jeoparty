@@ -48,6 +48,8 @@ export interface PublicPlayer {
   online: boolean;
   isHost: boolean;
   storyCount: number;
+  /** They said they have added all their stories. */
+  done: boolean;
 }
 
 export interface PlanPreview {
@@ -162,7 +164,8 @@ export interface View {
   settings: Settings;
   categories: Category[];
   players: PublicPlayer[];
-  me: { id: string; isHost: boolean; allIns: number; stories: Story[] } | null;
+  /** `claimed`: joined by picking a name, so their stories stay hidden in case it isn't really them. */
+  me: { id: string; isHost: boolean; allIns: number; claimed: boolean; stories: Story[] } | null;
   storyTotal: number;
   plan: PlanPreview | null;
   act: ActView | null;
@@ -187,6 +190,7 @@ export type Action =
   | { type: 'categories'; categories: { id?: string; title: string }[] }
   | { type: 'profile'; color: number; face: number }
   | { type: 'star'; storyId: string; starred: boolean }
+  | { type: 'done'; done: boolean }
   | { type: 'kick'; playerId: string }
   | { type: 'pick'; tileId: string }
   | { type: 'guess'; pick: string; allIn?: boolean }

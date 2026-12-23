@@ -1,5 +1,5 @@
 // A real server, real sockets and real uploads.
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import type { ServerMessage, View } from '../shared/types.ts';
 const dir = mkdtempSync(join(tmpdir(), 'jeoparty-'));
 // Stands in for the Jeoparty server: hosting needs the right cookie.
 function start() {
-  const app = createApp({ dataDir: dir, staticDir: join(dir, 'static'), account: async (req) => (req.headers.cookie === 'host=yes' ? '1' : null) });
+  const app = createApp({ dataDir: dir, staticDir: join(dir, 'static'), account: async (req) => (({ 'host=yes': '1', 'host=other': '2' }) as Record<string, string>)[req.headers.cookie ?? ''] ?? null });
   const server = createServer((req, res) => app.handle(req, res));
   app.attach(server);
   return { ...app, server, stop: () => { app.close(); server.closeAllConnections(); server.close(); } };
@@ -98,6 +98,60 @@ describe('server', () => {
   it('tells stale clients the game is gone', async () => {
     const c = await connect('ZZZZZ', 'nope');
     expect(c.state.messages[0]).toEqual({ type: 'gone', reason: 'missing' });
+  });
+
+  it('keeps a played show until its own host deletes it', async () => {
+    const host = (await call('/rooms', { name: 'Ana' })).body;
+    const code = host.code as string;
+    const ben = (await call(`/rooms/${code}/join`, { name: 'Ben' })).body;
+    await call(`/rooms/${code}/stories`, { categoryId: 'food', text: 'x', photo: PIXEL }, ben.token);
+    const b = await connect(code, ben.token);
+    b.send({ type: 'done', done: true });
+    await b.until(() => b.state.view!.players.find((p) => p.name === 'Ben')!.done);
+
+    const room = app.store.rooms.get(code)!;
+    const photo = join(app.store.uploads, room.stories[0]!.photo!);
+    room.phase = 'over';
+    room.touchedAt = 0;
+    app.stop();
+    app = start();
+    await listen();
+    const mine = async () => (await call('/mine')).body.find((s: any) => s.code === code);
+    expect(await mine()).toMatchObject({ phase: 'over', players: 2, done: 1, stories: 1, token: host.token });
+
+    const remove = (cookie: string) => fetch(`http://${base}/receipts/api/rooms/${code}`, { method: 'DELETE', headers: { Cookie: cookie } });
+    expect((await remove('host=other')).status).toBe(403);
+    expect((await remove('')).status).toBe(403);
+    expect(existsSync(photo)).toBe(true);
+
+    const again = await connect(code, ben.token);
+    expect((await remove('host=yes')).status).toBe(200);
+    await again.until(() => again.state.messages.some((m) => m.type === 'gone'));
+    expect(await mine()).toBeUndefined();
+    expect(existsSync(photo)).toBe(false);
+    app.stop();
+    app = start();
+    await listen();
+    expect(app.store.rooms.has(code)).toBe(false);
+  }, 20_000);
+
+  it('lets someone pick who they are, without showing them the stories', async () => {
+    const host = (await call('/rooms', { name: 'Ana' })).body;
+    const code = host.code as string;
+    const ben = (await call(`/rooms/${code}/join`, { name: 'Ben' })).body;
+    await call(`/rooms/${code}/stories`, { categoryId: 'food', text: 'bens secret' }, ben.token);
+    expect((await call(`/rooms/${code}`)).body.cast.map((p: any) => p.name)).toEqual(['Ben']);
+    expect((await call(`/rooms/${code}/claim`, { playerId: host.playerId })).status).toBe(403);
+
+    const claim = (await call(`/rooms/${code}/claim`, { playerId: ben.playerId })).body;
+    expect(claim.token).not.toBe(ben.token);
+    const phone = await connect(code, claim.token);
+    expect(phone.state.view!.me).toMatchObject({ id: ben.playerId, claimed: true });
+    expect(JSON.stringify(phone.state.messages)).not.toContain('bens secret');
+    expect((await call(`/rooms/${code}/claim`, { playerId: ben.playerId })).status).toBe(409);
+
+    const own = await connect(code, ben.token);
+    expect(own.state.view!.me!.stories[0]!.text).toBe('bens secret');
   });
 
   it('only lets a logged-in host create a show', async () => {

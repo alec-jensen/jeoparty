@@ -1,7 +1,7 @@
 import { BASE } from './base.ts';
 import { useState } from 'preact/hooks';
 import {
-  AVATAR_COLORS, AVATAR_FACES, MAX_PLAYERS, MIN_PLAYERS, MIN_STORIES,
+  AVATAR_COLORS, AVATAR_FACES, MIN_PLAYERS, MIN_STORIES,
   type ActKind, type Minutes, type Pace, type View,
 } from '../shared/types.ts';
 import { copyText, type Room } from './lib.ts';
@@ -44,13 +44,13 @@ function Invite({ view }: { view: View }) {
 function Cast({ view, room }: { view: View; room: Room }) {
   return (
     <section class="panel">
-      <h3>The suspects <small class="muted">{view.players.length}/{MAX_PLAYERS} · {view.storyTotal} stories filed</small></h3>
+      <h3>The suspects <small class="muted">{view.players.filter((p) => p.done).length} of {view.players.length} done · {view.storyTotal} stories filed</small></h3>
       <ul class="cast">
         {view.players.map((p) => (
           <li key={p.id} class={p.online ? '' : 'offline'}>
             <Avatar player={p} size={48} />
             <b>{p.name}</b>
-            <small class={p.storyCount ? 'good' : 'muted'}>{p.storyCount ? `${p.storyCount} filed` : 'nothing yet'}</small>
+            <small class={p.done ? 'good' : 'muted'}>{p.done ? `✓ Done · ${p.storyCount}` : p.storyCount ? `${p.storyCount} so far` : 'Nothing yet'}</small>
             {p.id === view.me?.id && <span class="you">YOU</span>}
             {view.me?.isHost && p.id !== view.me.id && (
               <button class="remove" aria-label={`Remove ${p.name}`} onClick={() => confirm(`Remove ${p.name}? Their stories go too.`) && room.send({ type: 'kick', playerId: p.id })}>✕</button>
@@ -59,6 +59,20 @@ function Cast({ view, room }: { view: View; room: Room }) {
         ))}
       </ul>
     </section>
+  );
+}
+
+/** Lets the host see who is still writing. Stories can still be added afterwards. */
+function DoneToggle({ view, room }: { view: View; room: Room }) {
+  const me = view.players.find((p) => p.id === view.me!.id)!;
+  if (!me.storyCount) return null;
+  return me.done ? (
+    <div class="panel row">
+      <span class="grow"><b class="good">✓ You're done.</b> You can still add or change stories until the show starts.</span>
+      <button type="button" onClick={() => room.send({ type: 'done', done: false })}>Not done yet</button>
+    </div>
+  ) : (
+    <button type="button" class="cta" onClick={() => { sfx.stamp(); room.send({ type: 'done', done: true }); }}>✓ I'm done adding stories</button>
   );
 }
 
@@ -165,14 +179,15 @@ export function Lobby({ view, room, token }: { view: View; room: Room; token: st
       <Wordmark />
       <Invite view={view} />
       <Stories view={view} room={room} token={token} />
+      <DoneToggle view={view} room={room} />
       <Cast view={view} room={room} />
       {host && <HostSetup view={view} room={room} />}
       <Look view={view} room={room} />
-      <details class="panel">
+      {!view.me!.claimed && <details class="panel">
         <summary>📱 Switch devices</summary>
         <p class="muted">This private link logs you in as you on another phone or laptop. Don't share it: it shows your secret stories.</p>
         <CopyButton text={personal} label="Copy my personal link" />
-      </details>
+      </details>}
       {host ? (
         <button class="cta huge" disabled={!enough} onClick={() => room.send({ type: 'start' })}>
           {enough ? '▶ Start the show' : `Need ${MIN_PLAYERS} players and ${MIN_STORIES} stories`}

@@ -4,12 +4,12 @@ Put a file here named after a sound, for example `lobby.mp3`, and it replaces th
 `.mp3`, `.ogg`, `.wav` and `.m4a` work. Rebuild (or redeploy) after adding files.
 Anything you don't add keeps the built-in sound. Music and most effects play on the big screen.
 
-## Music (loops, big screen only)
+## Music (loops, big screen; `lobby` also plays on the Receipts homepage)
 
 | File | When it plays | Built-in |
 | --- | --- | --- |
 | `round` | Normal rounds: the board, clues and answers | `bg_music` on the board, synth loop on clues |
-| `lobby` | Lobby, voting, final standings (and the board if there is no `round`) | Random track from `bg_music` |
+| `lobby` | Receipts homepage, lobby, voting, final standings (and the board if there is no `round`) | Random track from `bg_music` |
 | `think` | The matching round (and clues if there is no `round`) | Synth loop, 96 bpm |
 | `speed` | Speed round clues | Fast synth loop, 156 bpm |
 | `final` | Final wagers and the final clue | Slow tense synth loop with heartbeat |

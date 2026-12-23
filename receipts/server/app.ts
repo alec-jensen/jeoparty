@@ -7,7 +7,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import QRCode from 'qrcode';
 import { MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
-import { act, addPlayer, nextWake, presence, tick, type Ctx } from './engine.ts';
+import { act, addPlayer, isDone, nextWake, presence, tick, type Ctx } from './engine.ts';
 import { DEFAULT_CATEGORIES } from '../shared/prompts.ts';
 import { viewFor } from './view.ts';
 import { PHOTO_NAME, Store } from './store.ts';
@@ -35,6 +35,7 @@ interface Conn {
   ws: WebSocket;
   code: string;
   playerId: string | null;
+  claimed: boolean;
   alive: boolean;
   budget: number;
 }
@@ -86,7 +87,7 @@ export function createApp(options: AppOptions) {
         c.ws.close();
         continue;
       }
-      send(c.ws, { type: 'state', view: viewFor(room, c.playerId, now) });
+      send(c.ws, { type: 'state', view: viewFor(room, c.playerId, now, c.claimed) });
     }
   }
 
@@ -123,9 +124,11 @@ export function createApp(options: AppOptions) {
     return room;
   };
 
+  const byToken = (room: Room, token: string) => room.players.find((p) => p.token === token || p.claims?.includes(token));
+
   const authed = (req: IncomingMessage, room: Room) => {
     const token = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
-    const player = room.players.find((p) => p.token === token);
+    const player = byToken(room, token);
     if (!player) throw new Refused('You are not in this game.', 401);
     return player;
   };
@@ -133,7 +136,7 @@ export function createApp(options: AppOptions) {
   function join_(room: Room, name: string) {
     if (room.players.length >= MAX_PLAYERS) throw new Refused('This game is full.');
     if (room.players.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
-      throw new Refused('That name is taken. If it is you, open your personal link from your other device.', 409);
+      throw new Refused('That name is taken. If it is you, pick it from the list.', 409);
     }
     return addPlayer(room, randomUUID(), randomBytes(18).toString('base64url'), name, rng);
   }
@@ -156,6 +159,22 @@ export function createApp(options: AppOptions) {
     return { code, token: host.token, playerId: host.id };
   }
 
+  function deleteRoom(room: Room) {
+    clearTimeout(timers.get(room.code));
+    timers.delete(room.code);
+    for (const [key, t] of leaving) {
+      if (!key.startsWith(`${room.code}:`)) continue;
+      clearTimeout(t);
+      leaving.delete(key);
+    }
+    store.delete(room);
+    for (const c of conns) {
+      if (c.code !== room.code) continue;
+      send(c.ws, { type: 'gone', reason: 'missing' });
+      c.ws.close();
+    }
+  }
+
   const inUse = (room: Room, photo: string | null) => Object.values(room.show?.clues ?? {}).some((c) => c.photo === photo);
 
   async function api(req: IncomingMessage, url: URL): Promise<unknown> {
@@ -167,15 +186,18 @@ export function createApp(options: AppOptions) {
       const dir = options.soundDir;
       return dir && existsSync(dir) ? readdirSync(dir).filter((f) => /\.(mp3|ogg|wav|m4a)$/i.test(f)) : [];
     }
-    // The signed-in host's unfinished shows, with the key that lets them back in from any device.
+    // All of the signed-in host's shows, with the key that lets them back in from any device.
     if (parts[0] === 'mine' && method === 'GET') {
       const account = await options.account(req);
       if (!account) throw new Refused('Log in to your Jeoparty account.', 401);
       return [...store.rooms.values()]
-        .filter((r) => r.account === account && r.phase !== 'over')
+        .filter((r) => r.account === account)
         .sort((a, b) => b.touchedAt - a.touchedAt)
-        .slice(0, 3)
-        .map((r) => ({ code: r.code, phase: r.phase, players: r.players.length, stories: r.stories.length, token: r.players.find((p) => p.id === r.hostId)?.token }));
+        .map((r) => ({
+          code: r.code, phase: r.phase, createdAt: r.createdAt, players: r.players.length, stories: r.stories.length,
+          done: r.players.filter((p) => isDone(r, p)).length,
+          token: r.players.find((p) => p.id === r.hostId)?.token,
+        }));
     }
     if (parts[0] === 'rooms' && parts.length === 1 && method === 'POST') {
       const account = await options.account(req);
@@ -187,12 +209,33 @@ export function createApp(options: AppOptions) {
 
     if (parts.length === 2 && method === 'GET') {
       const host = room.players.find((p) => p.id === room.hostId);
-      return { code: room.code, host: host?.name ?? '', players: room.players.length };
+      return {
+        code: room.code, host: host?.name ?? '', players: room.players.length,
+        cast: room.players.filter((p) => p !== host).map(({ id, name, color, face, online }) => ({ id, name, color, face, online })),
+      };
+    }
+    if (parts.length === 2 && method === 'DELETE') {
+      const account = await options.account(req);
+      if (!account || account !== room.account) throw new Refused('Only the host can delete this show.', 403);
+      deleteRoom(room);
+      return { ok: true };
     }
     if (parts[2] === 'join' && method === 'POST') {
       const player = join_(room, cleanName((await readJson(req)).name));
       changed(room);
       return { code: room.code, token: player.token, playerId: player.id };
+    }
+    if (parts[2] === 'claim' && method === 'POST') {
+      const { playerId } = await readJson(req);
+      const player = room.players.find((p) => p.id === playerId);
+      if (!player) throw new Refused('They are not in this game.', 404);
+      // Hosts come back through their account; the host's controls can't be picked from a list.
+      if (player.id === room.hostId) throw new Refused('The host gets in from their own account.', 403);
+      if (player.online) throw new Refused(`${player.name} is already here on another device.`, 409);
+      const token = randomBytes(18).toString('base64url');
+      player.claims = [...(player.claims ?? []), token].slice(-10);
+      changed(room);
+      return { code: room.code, token, playerId: player.id };
     }
     if (parts[2] === 'stories' && method === 'POST') {
       const player = authed(req, room);
@@ -307,7 +350,7 @@ export function createApp(options: AppOptions) {
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
   };
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req: IncomingMessage) => {
     let conn: Conn | null = null;
     const helloTimeout = setTimeout(() => ws.close(), 10_000);
 
@@ -322,14 +365,22 @@ export function createApp(options: AppOptions) {
         if (msg.type !== 'hello') return;
         clearTimeout(helloTimeout);
         const room = store.rooms.get(String(msg.room).toUpperCase());
-        const player = msg.token ? room?.players.find((p) => p.token === msg.token) : undefined;
+        const player = room && msg.token ? byToken(room, String(msg.token)) : undefined;
         if (!room || (msg.token && !player)) {
           send(ws, { type: 'gone', reason: 'missing' });
           return ws.close();
         }
-        conn = { ws, code: room.code, playerId: player?.id ?? null, alive: true, budget: 30 };
+        conn = { ws, code: room.code, playerId: player?.id ?? null, claimed: !!player && player.token !== msg.token, alive: true, budget: 30 };
         conns.add(conn);
         if (player) presence(room, player.id, true, ctx());
+        // Shows from before accounts were recorded join their host's list when the host comes back.
+        if (player && player.id === room.hostId && !room.account) {
+          void options.account(req).then((account) => {
+            if (!account || room.account) return;
+            room.account = account;
+            store.save(room.code);
+          }).catch(() => {});
+        }
         ws.ping();
         return changed(room);
       }
@@ -391,7 +442,6 @@ export function createApp(options: AppOptions) {
       c.alive = false;
       c.ws.ping();
     }
-    if (beats % 3600 === 0) store.sweep();
   }, 1000);
 
   let closed = false;

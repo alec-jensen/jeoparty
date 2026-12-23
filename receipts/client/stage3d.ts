@@ -12,6 +12,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { createBoard, type Board3D } from './board3d.ts';
+import { coinMaterials, createStudio, studioEnvironment } from './set3d.ts';
 import { BEAM, floorShader, gradeShader, hazeComposite, hazeMaterial, noiseTexture, skyMaterial } from './shaders.ts';
 import { AVATAR_COLORS, AVATAR_FACES } from '../shared/types.ts';
 import type { Scene3D, StageApi } from './stage.tsx';
@@ -93,7 +94,7 @@ function labelSprite(text: string) {
     g.fillStyle = '#fff8e7';
     g.fillText(text, 256, 58, 490);
   });
-  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, depthTest: false }));
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, alphaTest: 0.2, depthWrite: true }));
   sprite.scale.set(2.3, 0.5, 1);
   sprite.renderOrder = 5;
   return sprite;
@@ -106,6 +107,7 @@ function dispose(object: THREE.Object3D) {
     mesh.geometry?.dispose();
     for (const m of [mesh.material].flat().filter(Boolean) as (THREE.MeshStandardMaterial)[]) {
       m.map?.dispose();
+      m.bumpMap?.dispose();
       m.dispose();
     }
   });
@@ -129,9 +131,9 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   const sky = new THREE.Mesh(new THREE.SphereGeometry(70, 32, 20), skyMaterial(noise));
   scene.add(sky);
   scene.fog = new THREE.FogExp2(0x0b0714, 0.028);
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.45;
+  const environment = high ? studioEnvironment(renderer) : new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04);
+  scene.environment = environment.texture;
+  scene.environmentIntensity = high ? 0.7 : 0.45;
 
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
   camera.position.set(0, 2.2, 14);
@@ -142,7 +144,10 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   const key = new THREE.DirectionalLight(0xfff0dd, 1.6);
   key.position.set(4, 9, 8);
   key.castShadow = high;
-  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.bias = -0.0004;
+  key.shadow.normalBias = 0.03;
+  key.shadow.radius = 5;
   Object.assign(key.shadow.camera, { left: -10, right: 10, top: 10, bottom: -6 });
   scene.add(key);
   const rimA = new THREE.PointLight(MOODS.lobby[0], 90, 30);
@@ -156,8 +161,8 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   let floor: THREE.Mesh;
   if (high) {
     floor = new Reflector(floorGeometry, {
-      shader: floorShader, clipBias: 0.003, multisample: 2,
-      textureWidth: Math.round(innerWidth * 0.6), textureHeight: Math.round(innerHeight * 0.6),
+      shader: floorShader, clipBias: 0.003, multisample: 0,
+      textureWidth: Math.round(innerWidth * 0.55), textureHeight: Math.round(innerHeight * 0.55),
     });
   } else {
     floor = new THREE.Mesh(floorGeometry, new THREE.ShaderMaterial({ ...floorShader, uniforms: THREE.UniformsUtils.clone(floorShader.uniforms) }));
@@ -170,6 +175,14 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -2.6;
   scene.add(floor);
+  if (high) {
+    // The mirror can't receive shadows, so a clear sheet on top of it does.
+    const shade = new THREE.Mesh(floorGeometry, new THREE.ShadowMaterial({ opacity: 0.6 }));
+    shade.rotation.x = -Math.PI / 2;
+    shade.position.y = -2.594;
+    shade.receiveShadow = true;
+    scene.add(shade);
+  }
   const floorUniforms = (floor.material as THREE.ShaderMaterial).uniforms;
 
   const neon = (color: number) => new THREE.MeshStandardMaterial({ color: 0x000000, emissive: color, emissiveIntensity: 1.7 });
@@ -210,10 +223,12 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
     const color = i % 2 ? MOODS.lobby[1] : MOODS.lobby[0];
     const material = high ? hazeMaterial(noise, color) : coneMaterial(color);
     const beam = new THREE.Mesh(coneGeometry, material);
-    beam.position.set(x, 9.5, z);
+    beam.position.set(x, high ? 8.75 : 9.5, z);
     (high ? haze : scene).add(beam);
     return beam;
   });
+  const studio = high ? createStudio(beams, [neonA, neonB]) : null;
+  if (studio) scene.add(studio.group);
 
   // ── Atmosphere and floating props ────────────────────────────────────────
   const glow = glowTexture();
@@ -257,10 +272,11 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
     geometry.computeVertexNormals();
     return new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ map: receiptTexture(seed), roughness: 0.85, side: THREE.DoubleSide }));
   };
+  const struck = high ? coinMaterials(gold) : gold;
   const coin = () => {
     const group = new THREE.Group();
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.12, 36), gold);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.07, 10, 40), gold);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.12, high ? 72 : 36), struck);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.07, high ? 16 : 10, high ? 80 : 40), gold);
     rim.rotation.x = Math.PI / 2;
     group.add(disc, rim);
     return group;
@@ -325,7 +341,7 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
       },
     };
   }
-  const confetti = burstSystem(high ? 700 : 220, new THREE.PlaneGeometry(0.11, 0.2), new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.3, side: THREE.DoubleSide }), AVATAR_COLORS);
+  const confetti = burstSystem(high ? 1100 : 220, new THREE.PlaneGeometry(0.11, 0.2), new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.3, side: THREE.DoubleSide }), AVATAR_COLORS);
   const coins = burstSystem(high ? 90 : 40, new THREE.CylinderGeometry(0.17, 0.17, 0.05, 20), gold);
 
   // ── Foreground: title, player ring, podium ───────────────────────────────
@@ -372,7 +388,7 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   function title(text: string, y: number, maxHeight: number) {
     const group = new THREE.Group();
     if (!font) return group;
-    const face = new THREE.MeshPhysicalMaterial({ color: 0xe9c983, metalness: 0.45, roughness: 0.34, clearcoat: 0.6, envMapIntensity: 0.7 });
+    const face = new THREE.MeshPhysicalMaterial({ color: 0xf0c264, metalness: 0.35, roughness: 0.5, clearcoat: 0.2, envMapIntensity: 0.6 });
     const side = new THREE.MeshPhysicalMaterial({ color: 0xff2e88, metalness: 0.55, roughness: 0.28, clearcoat: 1, emissive: 0x55082c });
     const letters: { mesh: THREE.Mesh; x: number; i: number }[] = [];
     let x = 0;
@@ -414,9 +430,9 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
     const color = new THREE.Color(AVATAR_COLORS[player.color]);
     const edge = new THREE.MeshPhysicalMaterial({ color, metalness: 0.6, roughness: 0.22, clearcoat: 1 });
     const faceMaterial = new THREE.MeshStandardMaterial({ map: tokenTexture(player.color, player.face), roughness: 0.35, emissive: 0x222222 });
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, radius * 0.3, 48), [edge, faceMaterial, faceMaterial]);
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, radius * 0.3, high ? 96 : 48), [edge, faceMaterial, faceMaterial]);
     disc.rotation.set(Math.PI / 2, Math.PI / 2, 0);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, radius * 0.09, 12, 48), gold);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, radius * 0.09, high ? 20 : 12, high ? 96 : 48), gold);
     rim.position.z = radius * 0.15;
     disc.castShadow = rim.castShadow = high;
     spinner.add(disc, rim);
@@ -512,6 +528,13 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
     }
   }
 
+  /** Where the camera swoops in from when a new scene starts, relative to its resting place. */
+  const SWOOP: Record<Scene3D['kind'], [number, number, number]> = {
+    title: [-4.5, 2.6, 5], ring: [5, 2.4, 4], board: [0, 1.4, 3.5], hero: [2.2, -1.2, 3], podium: [-6, -1.2, 2.5], ambient: [1.6, 0.6, 1.8],
+  };
+  let arrived = performance.now() / 1000;
+  const rest = camera.position.clone();
+
   function setScene(next: Scene3D) {
     if (board && next.kind !== 'board') {
       // Let the old board play itself off while the next thing arrives.
@@ -521,12 +544,14 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
       board = null;
     }
     if (next.kind !== current.kind || ('title' in next && 'title' in current && next.title !== current.title)) born.clear();
+    if (next.kind !== current.kind) arrived = performance.now() / 1000;
     current = next;
     const [a, b] = MOODS[next.mood];
     for (const u of [floorUniforms, (sky.material as THREE.ShaderMaterial).uniforms]) {
       u.colorA!.value.set(a);
       u.colorB!.value.set(b);
     }
+    studio?.colors(a, b, next.kind === 'board');
     rimA.color.set(a);
     rimB.color.set(b);
     neonA.emissive.set(a);
@@ -550,12 +575,12 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   let composite: ShaderPass | null = null;
   const hazeTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
   if (high) {
-    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1) });
     composer = new EffectComposer(renderer, target);
     composer.addPass(new RenderPass(scene, camera));
     composite = new ShaderPass(hazeComposite);
     composer.addPass(composite);
-    composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.34, 0.42, 0.96));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.05, 0.25, 1.6));
     composer.addPass(new OutputPass());
     grade = new ShaderPass(gradeShader);
     composer.addPass(grade);
@@ -599,14 +624,18 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
   let slow = 0;
   let level = 0;
   function keepSmooth(frameSeconds: number) {
-    if (level > 1 || document.hidden || frameSeconds > 1) return;
-    slow = Math.max(0, slow + (frameSeconds > 1 / 32 ? frameSeconds : -frameSeconds));
+    if (level > 2 || document.hidden || frameSeconds > 1) return;
+    // Under 27, not 32: a TV running at 30 Hz isn't a slow computer.
+    slow = Math.max(0, slow + (frameSeconds > 1 / 27 ? frameSeconds : -frameSeconds));
     if (slow < 3) return;
     slow = 0;
     if (++level === 1) {
       renderer.setPixelRatio(1);
       composer?.setPixelRatio(1);
       resize();
+    } else if (level === 2) {
+      if (composite) composite.uniforms.focus!.value = 0;
+      key.shadow.autoUpdate = false;
     } else {
       floorUniforms.mirror!.value = 0;
       floor.onBeforeRender = () => {};
@@ -645,6 +674,7 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
       const u = (beam.material as THREE.ShaderMaterial).uniforms;
       if (u.time) u.time.value = t;
     });
+    studio?.update(t);
     floorUniforms.time!.value = t;
     (sky.material as THREE.ShaderMaterial).uniforms.time!.value = t;
     dust.rotation.y = Math.sin(t * 0.05) * 0.25;
@@ -659,8 +689,16 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
     shake *= 1 - 5 * dt;
     // Hold steadier in front of the board, which has to stay inside its frame.
     const sway = current.kind === 'board' ? 0.18 : 1;
-    camera.position.x += ((pointer.x * 1.6 + Math.sin(t * 0.17) * 0.35) * sway - camera.position.x) * 0.04;
-    camera.position.y += (2.2 - pointer.y * sway - camera.position.y) * 0.04;
+    rest.x += ((pointer.x * 1.6 + Math.sin(t * 0.17) * 0.35) * sway - rest.x) * 0.04;
+    rest.y += (2.2 - pointer.y * sway - rest.y) * 0.04;
+    camera.position.copy(rest);
+    if (high && !still) {
+      const away = (1 - clamp01((now / 1000 - arrived) / 2.4)) ** 3;
+      const [x, y, z] = SWOOP[current.kind];
+      camera.position.x += x * away;
+      camera.position.y += y * away;
+      camera.position.z += z * away;
+    }
     camera.position.x += (Math.random() - 0.5) * shake;
     camera.position.y += (Math.random() - 0.5) * shake;
     camera.lookAt(look);
@@ -674,6 +712,7 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
       renderer.render(haze, camera);
       renderer.setRenderTarget(null);
     }
+    if (composite && composer) composite.uniforms.tDepth!.value = composer.readBuffer.depthTexture;
     if (composer) composer.render();
     else renderer.render(scene, camera);
   };
@@ -696,6 +735,7 @@ export function createStage(canvas: HTMLCanvasElement, high: boolean, props_: 'r
       (floor as Partial<Reflector>).getRenderTarget?.().dispose();
       hazeTarget.dispose();
       noise.dispose();
+      environment.dispose();
       composer?.dispose();
       renderer.dispose();
     },

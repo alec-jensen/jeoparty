@@ -4,23 +4,26 @@ import { api, forgetToken, loadToken, saveToken, useRoom } from './lib.ts';
 import { Lobby } from './Lobby.tsx';
 import { Play } from './Play.tsx';
 import { Backdrop, useScene } from './stage.tsx';
-import { Notice, Reactions, SoundNote, Toggles, Wordmark } from './ui.tsx';
+import { Avatar, Notice, Reactions, SoundNote, Toggles, Wordmark } from './ui.tsx';
+
+interface Info { host: string; players: number; cast: { id: string; name: string; color: number; face: number; online: boolean }[] }
 
 function Join({ code, onJoined }: { code: string; onJoined: (token: string) => void }) {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
-  const [info, setInfo] = useState<{ host: string; players: number } | null>(null);
+  const [info, setInfo] = useState<Info | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
   useScene({ kind: 'ambient', mood: 'lobby' });
 
   useEffect(() => { api(`/rooms/${code}`).then(setInfo).catch(() => setMissing(true)); }, [code]);
 
-  async function join(e: Event) {
-    e.preventDefault();
+  async function enter(path: 'join' | 'claim', body: unknown) {
     setBusy(true);
+    setError('');
     try {
-      const res = await api(`/rooms/${code}/join`, { body: { name } });
+      const res = await api(`/rooms/${code}/${path}`, { body });
       saveToken(code, res.token);
       onJoined(res.token);
     } catch (err) {
@@ -38,11 +41,26 @@ function Join({ code, onJoined }: { code: string; onJoined: (token: string) => v
         <>
           {info && <p class="tagline"><em>{info.host}</em> wants your dirt.<br /><span class="muted">{info.players} already in</span></p>}
           <SoundNote />
-          <form class="panel stack" onSubmit={join}>
+          {info && info.cast.length > 0 && !fresh ? (
+            <section class="panel stack">
+              <h2>Who are you?</h2>
+              <div class="who">
+                {info.cast.map((p) => (
+                  <button key={p.id} type="button" disabled={busy || p.online} onClick={() => enter('claim', { playerId: p.id })}>
+                    <Avatar player={p} size={40} />
+                    <span>{p.name}{p.online && <small>already here</small>}</span>
+                  </button>
+                ))}
+              </div>
+              <button type="button" class="cta" onClick={() => setFresh(true)}>I'm new here</button>
+              {error && <div class="error">{error}</div>}
+            </section>
+          ) : info && <form class="panel stack" onSubmit={(e) => { e.preventDefault(); void enter('join', { name }); }}>
             <input value={name} onInput={(e) => setName(e.currentTarget.value)} placeholder="Your name (as your friends know you)" maxLength={18} aria-label="Your name" autoComplete="nickname" />
             <button class="cta" disabled={busy || !name.trim()}>I'm in</button>
+            {info.cast.length > 0 && <button type="button" onClick={() => { setFresh(false); setError(''); }}>← Pick from the list</button>}
             {error && <div class="error">{error}</div>}
-          </form>
+          </form>}
         </>
       )}
     </main>

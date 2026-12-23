@@ -1,7 +1,7 @@
 // What each person is allowed to see. This file is the secrecy boundary:
 // authorship and other people's stories never leave the server early.
 import type { ActKind, ActView, Award, RecapItem, View } from '../shared/types.ts';
-import { bestStory, clueValue, currentAct, finalMax } from './engine.ts';
+import { bestStory, clueValue, currentAct, finalMax, isDone } from './engine.ts';
 import { preview } from './planner.ts';
 import type { Player, Room, Show } from './room.ts';
 
@@ -46,7 +46,7 @@ function recapItem(show: Show, h: Show['history'][number]): RecapItem {
   };
 }
 
-export function viewFor(room: Room, viewerId: string | null, now: number): View {
+export function viewFor(room: Room, viewerId: string | null, now: number, claimed = false): View {
   const me = room.players.find((p) => p.id === viewerId) ?? null;
   const show = room.show;
   const phase = room.phase;
@@ -65,8 +65,9 @@ export function viewFor(room: Room, viewerId: string | null, now: number): View 
       id: p.id, name: p.name, color: p.color, face: p.face, score: p.score, streak: p.streak, online: p.online,
       isHost: p.id === room.hostId,
       storyCount: room.stories.filter((s) => s.authorId === p.id).length,
+      done: isDone(room, p),
     })),
-    me: me ? { id: me.id, isHost: me.id === room.hostId, allIns: me.allIns, stories: room.stories.filter((s) => s.authorId === me.id) } : null,
+    me: me ? { id: me.id, isHost: me.id === room.hostId, allIns: me.allIns, claimed, stories: claimed ? [] : room.stories.filter((s) => s.authorId === me.id) } : null,
     storyTotal: room.stories.length,
     plan: phase === 'lobby' ? preview(room) : null,
     act: null, board: null, pickerId: show?.pickerId ?? null, clue: null, result: null, rapsheet: null,

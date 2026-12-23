@@ -11,6 +11,10 @@ export interface Player {
   face: number;
   score: number;
   online: boolean;
+  /** Keys for people who picked this name when joining. They play as this player but can't read their stories. */
+  claims?: string[];
+  /** They said they have added all their stories. */
+  done?: boolean;
   allIns: number;
   streak: number;
   stats: Stats;

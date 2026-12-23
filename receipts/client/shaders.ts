@@ -20,7 +20,7 @@ export const BEAM = { height: 15, radius: 2.7 };
 export function hazeMaterial(noise: THREE.Data3DTexture, color: number) {
   return new THREE.ShaderMaterial({
     uniforms: { noise: { value: noise }, color: { value: new THREE.Color(color) }, time: { value: 0 }, strength: { value: 1 }, floorY: { value: -2.6 } },
-    defines: { STEPS: 22, H: BEAM.height.toFixed(1), R: BEAM.radius.toFixed(1) },
+    defines: { STEPS: 18, H: BEAM.height.toFixed(1), R: BEAM.radius.toFixed(1) },
     vertexShader: `
       varying vec3 vLocal; varying vec3 vCam; varying vec3 vWorld;
       void main() {
@@ -91,12 +91,16 @@ export const floorShader = {
         vec2 uv = vUv.xy / vUv.w;
         float spread = 0.0015 + r * 0.00022;
         vec3 refl = vec3(0.0);
-        for (int i = 0; i < 12; i++) {
+        // Every slab is polished a little differently.
+        vec2 slab = floor(p / 1.6 + 0.5);
+        float worn = fract(sin(dot(slab, vec2(12.9898, 78.233))) * 43758.5453);
+        spread *= 0.85 + worn * 0.3;
+        for (int i = 0; i < 14; i++) {
           float a = float(i) * 2.39996, d = sqrt(float(i) + 0.5);
           refl += texture2D(tDiffuse, uv + vec2(cos(a), sin(a)) * d * spread).rgb;
         }
         float fresnel = 0.28 + 0.6 * pow(1.0 - abs(normalize(cameraPosition - vWorld).y), 3.0);
-        base += refl / 12.0 * fresnel;
+        base += refl / 14.0 * fresnel * (0.8 + 0.3 * worn);
       }
 
       float fade = exp(-r * 0.11);
@@ -203,26 +207,43 @@ export const gradeShader = {
       vec2 c = vUv - 0.5;
       float r2 = dot(c, c);
       vec2 uv = vUv - c * punch * 0.035 * (1.0 - r2);
-      vec2 shift = c * (r2 * 0.008 + punch * 0.02);
+      vec2 shift = c * (r2 * 0.0035 + punch * 0.02);
       vec3 col = vec3(texture2D(tDiffuse, uv + shift).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - shift).b);
       col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
       col *= 1.0 - smoothstep(0.18, 0.75, r2) * 0.55;
-      col += (fract(sin(dot(vUv * 913.7 + fract(time), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.028;
+      col += (fract(sin(dot(vUv * 913.7 + fract(time), vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.016;
       col += punch * punch * 0.18;
       gl_FragColor = vec4(col, 1.0);
     }`,
 };
 
-/** Adds the half-resolution haze over the scene, before bloom. */
+/** Softens what is far behind the stage, like a long lens, then adds the half-resolution haze. */
 export const hazeComposite = {
-  uniforms: { tDiffuse: { value: null }, tHaze: { value: null }, texel: { value: new THREE.Vector2() } },
+  uniforms: { tDiffuse: { value: null }, tHaze: { value: null }, tDepth: { value: null }, focus: { value: 1 }, texel: { value: new THREE.Vector2() } },
   vertexShader: gradeShader.vertexShader,
   fragmentShader: `
-    uniform sampler2D tDiffuse, tHaze; uniform vec2 texel; varying vec2 vUv;
+    uniform sampler2D tDiffuse, tHaze, tDepth; uniform vec2 texel; uniform float focus; varying vec2 vUv;
+    // Matches the camera's near and far planes.
+    float distanceAt(vec2 uv) { float z = texture2D(tDepth, uv).r * 2.0 - 1.0; return 24.0 / (120.1 - z * 119.9); }
     void main() {
+      vec3 col = texture2D(tDiffuse, vUv).rgb;
+      float here = distanceAt(vUv);
+      float blur = smoothstep(17.0, 32.0, here) * focus;
+      if (blur > 0.02) {
+        float total = 1.0;
+        for (int i = 0; i < 9; i++) {
+          float a = float(i) * 2.39996, d = sqrt((float(i) + 0.5) / 9.0);
+          vec2 uv = vUv + vec2(cos(a), sin(a)) * d * blur * texel * 2.6;
+          // Things in focus must not smear into the background.
+          float w = smoothstep(15.0, 19.0, distanceAt(uv));
+          col += min(texture2D(tDiffuse, uv).rgb, vec3(4.0)) * w;
+          total += w;
+        }
+        col /= total;
+      }
       vec3 haze = texture2D(tHaze, vUv).rgb * 0.4;
       haze += (texture2D(tHaze, vUv + texel).rgb + texture2D(tHaze, vUv - texel).rgb
         + texture2D(tHaze, vUv + vec2(texel.x, -texel.y)).rgb + texture2D(tHaze, vUv + vec2(-texel.x, texel.y)).rgb) * 0.15;
-      gl_FragColor = vec4(texture2D(tDiffuse, vUv).rgb + haze, 1.0);
+      gl_FragColor = vec4(col + haze, 1.0);
     }`,
 };

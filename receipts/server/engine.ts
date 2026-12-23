@@ -390,6 +390,9 @@ function advanceIfReady(room: Room, ctx: Ctx) {
   if (room.players.every((p) => !p.online || p.id in done)) expire(room, ctx);
 }
 
+/** Done only counts with something on file. */
+export const isDone = (room: Room, player: Player) => !!player.done && room.stories.some((s) => s.authorId === player.id);
+
 export const nextWake = (room: Room): number | null => (room.paused ? null : room.deadline);
 
 export function tick(room: Room, ctx: Ctx): boolean {
@@ -502,6 +505,11 @@ export function act(room: Room, playerId: string, action: Action, ctx: Ctx): str
         return `You only get ${MAX_STARS} stars.`;
       }
       story.starred = !!action.starred;
+      return null;
+    }
+    case 'done': {
+      if (action.done && !room.stories.some((s) => s.authorId === playerId)) return 'Add a story first.';
+      player.done = !!action.done;
       return null;
     }
     case 'kick': {

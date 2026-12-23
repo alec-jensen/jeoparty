@@ -338,7 +338,8 @@ const ACCENTS = ['var(--gold)', 'var(--magenta)', 'var(--mint)', 'var(--violet)'
   const openSection = document.getElementById('openSection');
   if (openSection) {
     fetch('/receipts/api/mine').then((r) => (r.ok ? r.json() : [])).then((shows) => {
-      for (const show of shows) {
+      // The rest are on the Receipts page.
+      for (const show of shows.filter((s) => s.phase !== 'over').slice(0, 3)) {
         const row = document.createElement('div');
         row.className = 'hp-panel hp-live';
         row.innerHTML = '<span class="hp-live-code"></span><span class="hp-live-title">Receipts<small></small></span><a class="btn btn-ghost" target="_blank" rel="noopener">BIG SCREEN</a><a class="btn btn-pink">OPEN SHOW</a>';

@@ -157,10 +157,20 @@ details[open] > summary { margin-bottom: 0.8rem; }
 /* The 3D title replaces the flat one on the landing page when it can. */
 html.has3d .home .wordmark { visibility: hidden; height: 24vh; }
 
-.modes { display: flex; align-items: center; gap: 0.3rem; align-self: center; padding: 0.3rem; border-radius: 99px; background: rgba(14, 11, 34, 0.8); border: 1px solid var(--edge); }
+.modes { display: flex; align-items: center; gap: 0.3rem; width: max-content; margin: 0.6rem 0 0 0.6rem; padding: 0.3rem; border-radius: 99px; background: rgba(14, 11, 34, 0.8); border: 1px solid var(--edge); }
 .modes a { padding: 0.4rem 0.9rem; border-radius: 99px; color: var(--text); text-decoration: none; font-weight: 700; font-size: 0.9rem; }
 .modes a.on { background: var(--pink); color: #fff; }
 .modes .brand { font: 400 1.05rem var(--display); color: var(--gold); letter-spacing: 0.05em; }
+
+/* ── Joining ───────────────────────────────────────────────────────────── */
+.who { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.7rem; }
+.who button { justify-content: flex-start; text-align: left; min-width: 0; }
+.who small { display: block; font-weight: 500; opacity: 0.8; }
+
+/* ── Your shows (landing page) ─────────────────────────────────────────── */
+.shows { list-style: none; display: flex; flex-direction: column; }
+.shows li { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.8rem 0; border-top: 1px solid var(--edge); }
+.show-code { font: 400 1.5rem/1 var(--display); letter-spacing: 0.08em; }
 
 /* ── How it works (landing page) ───────────────────────────────────────── */
 .how { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.7rem; counter-reset: how; }
@@ -512,7 +522,7 @@ button.no { background: linear-gradient(#ff6b9f, #c4105c); }
 
 /* Narrow phones: keep the game switch clear of the sound and 3D buttons. */
 @media (max-width: 620px) {
-  .modes { align-self: flex-start; gap: 0; padding: 0.2rem; }
+  .modes { gap: 0; padding: 0.2rem; }
   .modes a { padding: 0.45rem 0.55rem; font-size: 0.8rem; }
   .modes .brand { font-size: 0.9rem; }
 }

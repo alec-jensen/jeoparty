@@ -21,6 +21,10 @@ npm run start
 
 Receipts is served by `npm run start` (after `npm run build`), not by `npm run dev`.
 
+To try Receipts without setting anything up, run `npm run playtest`. It uses its own SQLite
+database under `data/`, makes a show full of players and stories (or brings back the last one), has
+bots play everyone else, and prints the link for your seat.
+
 ## Deploy (Docker)
 
 Secrets live in `.env` next to `docker-compose.yml`; see `.env.example`. The app is published on
@@ -42,7 +46,9 @@ and prints rollback steps if the new version does not come up.
 ## Receipts mode
 
 A second game mode, started from the dashboard by a logged-in host: friends join a link, submit
-stories about their semester, and then play a game show guessing who did what. It runs under
+stories about their semester, and then play a game show guessing who did what. Set one up days ahead:
+the lobby shows who is done, and the show stays on the Receipts page, played or not, until its host
+deletes it. It runs under
 `/receipts` and keeps its stories and photos in `data/receipts` (the `receipts_data` volume under
 Docker), not in the database.
 

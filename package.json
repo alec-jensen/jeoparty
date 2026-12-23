@@ -10,6 +10,7 @@
     "start": "tsx server.mjs",
     "check": "astro check",
     "test": "vitest run",
+    "playtest": "npm run build && tsx scripts/playtest.mjs",
     "check:receipts": "tsc -p receipts"
   },
   "repository": {

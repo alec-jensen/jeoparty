@@ -63,12 +63,26 @@ const MUSIC = /^(lobby|round|think|speed|final)(-\d+)?$/;
 /** The files for a sound: `name`, or `name-1`, `name-2`… Uncut `-full` originals are never used. */
 const variants = (name: string) => [...files.keys()].filter((k) => k === name || (k.startsWith(`${name}-`) && /^\d+$/.test(k.slice(name.length + 1)))).sort();
 
+let listing: Promise<void> | null = null;
+/** Music waits for this, so the built-in track doesn't start and then get swapped out. */
+let listed = false;
+
+function listOwnSounds() {
+  return (listing ??= fetch(`${BASE}/api/sounds`)
+    .then((res) => res.json())
+    .then((list: string[]) => {
+      for (const file of list) files.set(file.replace(/\.[a-z0-9]+$/i, '').toLowerCase(), `/sounds/receipts/${encodeURIComponent(file)}`);
+    })
+    .catch((err) => console.warn('Could not list custom sounds', err))
+    .then(() => {
+      listed = true;
+      music(wanted);
+    }));
+}
+
 async function loadOwnSounds() {
   try {
-    const list: string[] = await (await fetch(`${BASE}/api/sounds`)).json();
-    for (const file of list) files.set(file.replace(/\.[a-z0-9]+$/i, '').toLowerCase(), `/sounds/receipts/${encodeURIComponent(file)}`);
-    // Music may already be playing the built-in version.
-    music(wanted);
+    await listOwnSounds();
     await Promise.all([...files].filter(([name]) => !MUSIC.test(name) && !name.endsWith('-full')).map(async ([name, url]) => {
       buffers.set(name, await ctx!.decodeAudioData(await (await fetch(url)).arrayBuffer()));
     }));
@@ -225,6 +239,10 @@ const places = new Map<string, { index: number; time: number }>();
 
 export function music(track: Track) {
   wanted = track;
+  if (!listed) {
+    if (track) void listOwnSounds();
+    return;
+  }
   const source = track && !audio.muted ? SOURCES[track] : null;
   const name = source?.own.find((n) => variants(n).length);
   const key = !source ? '' : name ?? source.built;
