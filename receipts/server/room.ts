@@ -47,7 +47,6 @@ export interface Clue {
   blank?: string | null;
   /** Whose name is on trial. Chosen when the clue opens. */
   accusedId?: string | null;
-  options?: Option[];
   special: boolean;
   used: boolean;
   /** Set when the author is removed. */
@@ -56,11 +55,14 @@ export interface Clue {
   suspects: string[];
 }
 
-export interface Option {
-  id: string;
+/** Somebody's guess at the blacked-out words, and what the room made of it. */
+export interface Judged {
   text: string;
-  real: boolean;
+  /** More than one if they wrote the same thing. */
   byIds: string[];
+  right: boolean | null;
+  yes: number;
+  no: number;
 }
 
 export interface Guess {
@@ -94,8 +96,9 @@ export interface Show {
   order?: string[];
   chosen?: Record<string, string[]>;
   swept?: string[];
-  /** Fake words written for each redacted story. */
-  bluffs?: Record<string, Record<string, string>>;
+  /** What everyone guessed was blacked out, for each redacted story. */
+  fills?: Record<string, Record<string, { text: string; ms: number }>>;
+  judge?: { stage: 'truth' | 'vote' | 'named'; index: number; items: Judged[]; votes: Record<string, boolean> } | null;
   wagers: Record<string, number>;
   shortlist: string[];
   votes: Record<string, string>;

@@ -1,7 +1,7 @@
 import { BASE } from './base.ts';
 // The confession booth: one prompt at a time, so there is always something to write.
 import { useMemo, useRef, useState } from 'preact/hooks';
-import { DEFAULT_CATEGORIES, DIGS, OPENERS, PROMPTS } from '../shared/prompts.ts';
+import { DEFAULT_CATEGORIES, DIGS, OPENERS, PROMPTS, STYLED, type PromptStyle } from '../shared/prompts.ts';
 import { MAX_BLANK_CHARS, MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, type Story, type View } from '../shared/types.ts';
 import { api, preparePhoto, type Room } from './lib.ts';
 import { sfx } from './sound.ts';
@@ -35,19 +35,34 @@ function Dig({ text }: { text: string }) {
   );
 }
 
+interface Card { categoryId: string; prompt: string; tier: number; style?: PromptStyle }
+
+/** Long enough for a sentence that can be read at speed. */
+const QUICK_CHARS = 110;
+
 export function Stories({ view, room, token }: { view: View; room: Room; token: string }) {
   const deck = useMemo(
     // Easy ones first, then a mix that leans further in the more they have shared.
     () => {
-      const tiers = [0, 1, 2].map((tier) => shuffled(Object.entries(PROMPTS).flatMap(([categoryId, levels]) => levels[tier]!.map((prompt) => ({ categoryId, prompt, tier })))));
+      const tiers: Card[][] = [0, 1, 2].map((tier) => shuffled(Object.entries(PROMPTS).flatMap(([categoryId, levels]) => levels[tier]!.map((prompt) => ({ categoryId, prompt, tier })))));
+      // These ask a normal question, but the answer needs a gap for the room to guess.
+      const blanks = [1, 1, 1, 2, 2, 2].flatMap((tier) => tiers[tier]!.splice(0, 1)).map((c): Card => ({ ...c, style: 'blank' }));
       const told = view.players.find((p) => p.id === view.me!.id)!.storyCount;
       const order = told ? [1, 2] : [0, 0, 1, 1, 2];
-      const deck: (typeof tiers)[number] = [];
+      const deck: Card[] = [];
       for (let i = 0; tiers.some((t) => t.length); i++) {
         const want = order[i] ?? [2, 1, 2, 0][(i - order.length) % 4]!;
         const from = [want, 2, 1, 0].find((t) => tiers[t]!.length)!;
         deck.push(tiers[from]!.pop()!);
       }
+      // Every third card asks in a different way, and the big one comes once they've warmed up.
+      const styled = { blank: blanks, ...Object.fromEntries(Object.entries(STYLED).map(([style, list]) => [style, shuffled(list.map((c): Card => ({ ...c, tier: 1, style: style as PromptStyle })))])) } as Record<PromptStyle, Card[]>;
+      const turns = shuffled<PromptStyle>(['blank', 'photo', 'quick']);
+      for (let i = 2, n = 0; styled.blank.length + styled.photo.length + styled.quick.length; i += 3, n++) {
+        const next = [turns[n % 3]!, ...turns].map((t) => styled[t]).find((l) => l.length)!;
+        deck.splice(i, 0, next.pop()!);
+      }
+      styled.last.forEach((c, i) => deck.splice((told >= 4 ? 1 : 5) + i * 9, 0, c));
       return deck;
     },
     [],
@@ -60,6 +75,8 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
   /** First and last word to black out. */
   const [ink, setInk] = useState<[number, number] | null>(null);
+  /** Writing whatever they like, with no prompt. */
+  const [free, setFree] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(0);
@@ -70,8 +87,10 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const stories = view.me!.stories;
   const total = view.players.find((p) => p.id === view.me!.id)!.storyCount;
   const usable = deck.filter((d) => view.categories.some((c) => c.id === d.categoryId));
-  const card = usable[at % Math.max(1, usable.length)];
-  const categoryId = chosen && view.categories.some((c) => c.id === chosen) ? chosen : (card?.categoryId ?? view.categories[0]!.id);
+  const card = free ? undefined : usable[at % Math.max(1, usable.length)];
+  const style = editing ? undefined : card?.style;
+  const wild = view.categories.find((c) => c.id === 'wild')?.id;
+  const categoryId = chosen && view.categories.some((c) => c.id === chosen) ? chosen : (card?.categoryId ?? wild ?? view.categories[0]!.id);
   const category = view.categories.find((c) => c.id === categoryId)!;
   const current = stories.find((s) => s.id === editing);
   const preview = photo === undefined ? current?.photo && `${BASE}/uploads/${current.photo}` : photo;
@@ -95,6 +114,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
     setText('');
     setPhoto(undefined);
     setInk(null);
+    setFree(false);
     setError('');
   }
 
@@ -105,6 +125,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   }
 
   function edit(story: Story) {
+    setFree(false);
     setEditing(story.id);
     setChosen(story.categoryId);
     setText(story.text);
@@ -122,7 +143,9 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
     setBusy(true);
     setError('');
     try {
-      await api(`/rooms/${view.code}/stories${editing ? `/${editing}` : ''}`, { token, body: { categoryId, text, photo, blank } });
+      await api(`/rooms/${view.code}/stories${editing ? `/${editing}` : ''}`, { token, 
+        // The one they were working up to is the one that should make the show.
+        body: { categoryId, text, photo, blank, ...(style === 'last' ? { starred: true } : {}) } });
       if (!editing) {
         sfx.print();
         setTimeout(() => sfx.stamp(), 650);
@@ -179,7 +202,19 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
             <span class="prompt-emoji">{emoji(card.categoryId)}</span>
             {card.tier === 2 && <small class="deep">Deep end</small>}
             <p>{card.prompt}</p>
-            <button type="button" class="ghost" onClick={shuffle}>🔀 Different prompt</button>
+            {style === 'blank' && <small>⬛ Answer with a blank in it. The room has to guess what’s missing.</small>}
+            {style === 'photo' && <small>No faces, no names, no nudes.</small>}
+            <div class="row center">
+              <button type="button" class="ghost" onClick={shuffle}>🔀 New prompt</button>
+              <button type="button" class="ghost" onClick={() => { sfx.flip(); setChosen(null); setFree(true); }}>🃏 Write anything</button>
+            </div>
+          </div>
+        )}
+        {!editing && free && (
+          <div class="prompt-card" key="wild">
+            <span class="prompt-emoji">🃏</span>
+            <p>Wild card. Anything goes.</p>
+            <button type="button" class="ghost" onClick={() => { sfx.flip(); setChosen(null); setFree(false); }}>← Back to the prompts</button>
           </div>
         )}
         <div class="panel stack">
@@ -188,15 +223,15 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
             ref={box}
             value={text}
             onInput={(e) => { setText(e.currentTarget.value); setInk(null); }}
-            placeholder="Spill it. Nobody sees this until the show, and even then they have to guess it's you."
-            maxLength={MAX_STORY_CHARS}
-            rows={4}
+            placeholder={style === 'photo' ? 'What are we looking at?' : style === 'quick' ? 'Just the one.' : style === 'blank' ? 'Write the whole true thing. Then tap the part to blank out.' : "Spill it. Nobody sees this until the show, and even then they have to guess it's you."}
+            maxLength={style === 'quick' ? QUICK_CHARS : MAX_STORY_CHARS}
+            rows={style === 'quick' ? 2 : 4}
             aria-label="Your story"
           />
-          {!text && !editing && (
+          {!text && !editing && !style && (
             <div class="openers">{OPENERS.map((o) => <button type="button" class="tiny" key={o} onClick={() => { sfx.select(); setText(o); box.current?.focus(); }}>{o.trim()}…</button>)}</div>
           )}
-          <Dig text={text} />
+          {(!style || style === 'last') && <Dig text={text} />}
           <div class="row">
             <label class="select">
               <span class="sr">Category</span>
@@ -204,12 +239,14 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
                 {view.categories.map((c) => <option key={c.id} value={c.id}>{emoji(c.id)} {c.title}</option>)}
               </select>
             </label>
-            <span class="muted grow right">{text.length}/{MAX_STORY_CHARS}</span>
+            <span class="muted grow right">{text.length}/{style === 'quick' ? QUICK_CHARS : MAX_STORY_CHARS}</span>
           </div>
 
-          {words.length > 2 && (
+          {words.length > (style === 'blank' ? 1 : 2) && (
             <div class="ink">
-              <small>⬛ <b>Black out a word?</b> Optional. Tap the best word or phrase, and everyone has to spot the real one among fakes.</small>
+              {style === 'blank'
+                ? <small>⬛ <b>Now make the blank.</b> Tap the best word or phrase. Everyone else has to guess it.</small>
+                : <small>⬛ <b>Black out a word?</b> Optional. Tap the best word or phrase, and everyone else has to guess it.</small>}
               <p>{words.map((w, i) => <button type="button" key={i} class={ink && i >= ink[0] && i <= ink[1] ? 'word on' : 'word'} aria-pressed={!!ink && i >= ink[0] && i <= ink[1]} onClick={() => tapWord(i)}>{w.word}</button>)}</p>
             </div>
           )}
@@ -221,11 +258,11 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
               <button type="button" onClick={() => setPhoto(null)}>Remove photo</button>
             </div>
           ) : (
-            <button type="button" onClick={() => fileInput.current?.click()}>📸 Attach evidence</button>
+            <button type="button" class={style === 'photo' ? 'cta' : ''} onClick={() => fileInput.current?.click()}>📸 {style === 'photo' ? 'Add the photo' : 'Attach evidence'}</button>
           )}
 
-          <button class="cta" disabled={busy || !text.trim() || full}>
-            {busy ? 'Filing…' : editing ? 'Save changes' : full ? `${MAX_STORIES} is the limit` : '🤫 File it secretly'}
+          <button class="cta" disabled={busy || !text.trim() || (style === 'blank' && !blank) || full}>
+            {busy ? 'Filing…' : editing ? 'Save changes' : full ? `${MAX_STORIES} is the limit` : style === 'blank' && words.length > 1 && !blank ? '⬛ Tap a word to blank out' : '🤫 File it secretly'}
           </button>
           {editing && <button type="button" onClick={reset}>Cancel</button>}
           {error && <div class="error">{error}</div>}

@@ -9,187 +9,180 @@ export const DEFAULT_CATEGORIES: (Category & { emoji: string })[] = [
   { id: 'money', title: 'Money Moves', emoji: '💸' },
   { id: 'firsts', title: 'First Times', emoji: '✨' },
   { id: 'chaos', title: 'Pure Chaos', emoji: '🌀' },
+  // For stories nobody asked for.
+  { id: 'wild', title: 'Wild Card', emoji: '🃏' },
 ];
 
-// Confession bait. The funniest confessions are tiny stakes with ridiculous commitment, where the
-// teller is the idiot and not the victim. Ask "what", "who" or "how long" about one thing people hide;
-// never "have you ever". Short and blunt: if one takes a second read, cut it.
+// Confession bait, for adults who drink, lie, steal and hold grudges. Few about hookups. Every prompt has to:
+//   1. Ask one thing. Never two questions in one: the booth asks for the rest afterwards (see DIGS).
+//   2. Have an answer from nearly everyone. Ask for the worst, pettiest or drunkest of something: "What did
+//      you lose on a night out?" is dead for anyone who never lost anything.
+//   3. Make the teller the butt of the joke, and not give away a friend.
+//   4. Be funny, not sad.
+// Short and blunt: if one takes a second read, cut it. Never "have you ever". Not polite, either.
+// Nothing sexual about "first times": those are often stories about being a kid.
 //
 // Nobody opens with their worst. Each category goes from easy, to embarrassing, to the ones people sit
 // and stare at, and the booth hands them out in that order.
 export const PROMPTS: Record<string, [easy: string[], embarrassing: string[], deep: string[]]> = {
   academic: [
     [
-      'What\'s the worst excuse you\'ve used to skip class or work?',
-      'What have you taken credit for that you didn\'t do?',
-      'What word did you say wrong for years?',
-      'What did you get caught doing in class?',
+      'What\'s the dumbest excuse you\'ve used to get out of class or work?',
+      'How did you cheat?',
+      'What lie is on your resume?',
+      'What have you done drunk or high at work or in class?',
     ],
     [
-      'What lie got you an extension?',
-      'How did you cheat, and how close were you to getting caught?',
-      'What did you lie about on a resume or in an interview?',
-      'What did you do on purpose to get out of work?',
-      'Which professor or boss did you have a crush on?',
-      'What\'s the worst thing you\'ve turned in for a grade?',
+      'What\'s the most inappropriate thing you\'ve done on the clock?',
+      'What\'s the laziest thing you\'ve ever turned in?',
+      'What do you actually do when you\'re supposed to be working?',
     ],
     [
-      'What did you screw up at work and never tell anyone?',
-      'What do you still pretend to understand, and who thinks you\'re the expert?',
-      'What are you failing at right now that nobody knows about?',
-      'Who did you let take the fall for you?',
-      'What did you quit and tell people a different reason for?',
+      'What would get you fired if they found out?',
+      'What have you stolen from work?',
+      'What did you let someone else get blamed for?',
+      'What\'s the most trouble you\'ve ever been in?',
     ],
   ],
   food: [
     [
-      'What\'s the most disgusting meal you\'ve happily eaten alone?',
-      'What homemade thing of yours was actually store-bought?',
-      'What\'s the most you\'ve eaten in one sitting?',
-      'What\'s the grossest thing in your kitchen right now?',
+      'What\'s the most disgusting thing you\'ve eaten and loved?',
+      'What\'s the nastiest thing in your kitchen right now?',
+      'What\'s the saddest meal you\'ve ever eaten?',
+      'What\'s the most you\'ve ever eaten in one sitting?',
     ],
     [
-      'What have you eaten out of the trash or off the floor?',
-      'What food did you steal, and how did you hide it?',
-      'What did someone cook that you secretly threw away?',
+      'What food gave you the worst shits of your life?',
       'Where\'s the worst place you\'ve thrown up?',
     ],
     [
-      'Who has eaten something you ruined and never told them about?',
-      'What do you only eat when nobody\'s watching, and how do you hide the evidence?',
-      'What did you do to someone\'s food because you were mad?',
+      'What\'s the lowest you\'ve sunk for free food?',
     ],
   ],
   night: [
     [
-      'What did you swear you\'d never drink again, and why?',
-      'Where have you passed out?',
-      'What did you wake up with and not remember getting?',
-      'What got you kicked out?',
+      'What\'s the drunkest thing you\'ve ever done?',
+      'What\'s the worst place you\'ve ever fallen asleep?',
+      'What\'s the worst idea you\'ve ever had at 3am?',
     ],
     [
-      'Who did you drunk text, and what did you say? Word for word.',
-      'What did you cry about drunk in front of everyone?',
-      'What\'s the worst thing you did drunk that friends still bring up?',
-      'What did you have to apologize for the next morning?',
+      'What\'s the worst drunk text you\'ve sent?',
+      'Where have you peed that wasn\'t a toilet?',
+      'What\'s the most money you\'ve blown in one night?',
     ],
     [
-      'Who did you kiss and regret immediately?',
-      'What did you do at a party that you hope everyone forgot?',
-      'What do you do alone at night that you\'d deny under oath?',
-      'What happened that night that you\'ve told two different versions of?',
-      'Whose bed did you wake up in and have to escape from?',
+      'What\'s the closest you\'ve come to getting arrested?',
+      'What happened at a party that everyone swore to never talk about?',
+      'What night out can your parents never hear about?',
+      'What\'s the closest you\'ve come to dying doing something stupid?',
     ],
   ],
   wins: [
     [
-      'What\'s the pettiest revenge you\'ve taken?',
-      'What grudge are you holding over something stupid?',
-      'What do you do just to annoy one specific person?',
-      'What compliment have you been living off for years?',
+      'What\'s the pettiest revenge you\'ve ever taken?',
+      'What grudge are you never letting go of?',
+      'What do you do just to piss off one specific person?',
+      'What\'s the best lie you\'ve ever told?',
     ],
     [
-      'What tiny lie have you kept up for years?',
-      'What did you break and let someone else take the blame for?',
-      'What did you secretly replace so nobody would notice?',
-      'What did you do to avoid paying for something?',
+      'What lie have you kept going for way too long?',
+      'What\'s the dumbest thing you\'ve won?',
     ],
     [
-      'What have you gotten away with that you still feel bad about?',
-      'What have you gotten away with that you don\'t feel bad about at all?',
-      'Whose success made you secretly furious?',
-      'Who have you been quietly competing with, and do they know?',
-      'What did you ruin for someone on purpose?',
+      'What\'s the most fucked up thing you\'ve gotten away with?',
+      'What\'s the shadiest thing you\'ve done to win?',
+      'What\'s the most toxic thing you\'ve ever done?',
+      'What\'s the worst thing you\'ve done that you don\'t regret at all?',
     ],
   ],
   cringe: [
     [
-      'What did you pretend to be into because someone hot was?',
-      'Where did you keep "accidentally" running into someone?',
-      'Whose old photo did you like by accident?',
-      'What lie got you out of a bad date?',
+      'What\'s the worst person you\'ve ever been into?',
+      'What\'s the hardest you\'ve ever fumbled someone?',
+      'What\'s the most delusional you\'ve ever been about a crush?',
     ],
     [
-      'What\'s the worst text you\'ve sent to the wrong person?',
-      'How far did you go stalking someone online?',
-      'What stupid reason made you dump or ghost someone?',
-      'What did you post and delete out of shame?',
-      'What did you say about someone who could hear you?',
-      'What\'s the worst way you\'ve been rejected?',
+      'What\'s the worst way you\'ve ever been rejected?',
+      'What\'s the most down bad you\'ve ever been?',
+      'What\'s the deepest you\'ve ever stalked someone online?',
     ],
     [
-      'What\'s the most pathetic thing you\'ve done for a crush?',
-      'What\'s the most desperate text you\'ve ever sent? Quote it.',
-      'Which friend\'s sibling, parent or ex have you had a crush on?',
-      'What have you used a fake account for?',
-      'Who are you still not over, and what\'s the last thing you did about it?',
-      'What still makes you cringe out loud in the shower?',
+      'What\'s the lowest you\'ve ever sunk for a crush?',
+      'What\'s the biggest lie you\'ve told to get with someone?',
+      'What\'s the longest you\'ve ever let someone string you along?',
     ],
   ],
   money: [
     [
-      'What\'s the dumbest thing you\'ve blown money on?',
-      'What\'s the cheapest thing you\'ve ever done?',
-      'What did you wear and then return?',
-      'What gift did you pretend to love, and where is it now?',
+      'What\'s the brokest you\'ve ever been?',
+      'What\'s the cheapest shit you\'ve ever pulled?',
     ],
     [
-      'What did you buy to impress someone?',
-      'What have you borrowed and are never giving back?',
-      'Whose account or password are you still using?',
-      'What did you tell your parents the money was for?',
+      'What\'s the lowest you\'ve sunk for money?',
+      'What\'s the dumbest scam you\'ve ever fallen for?',
     ],
     [
-      'What purchase are you hiding from someone right now?',
-      'What do you spend money on that you\'d never admit?',
-      'What did you steal?',
-      'Who do you owe, and how are you avoiding them?',
+      'What\'s the sketchiest way you\'ve made money?',
     ],
   ],
   firsts: [
     [
-      'What did you believe until embarrassingly recently?',
-      'What did you learn way too late that everyone else knew?',
-      'What did you have to call your parents to come fix?',
-      'What did you brag about and then completely fail at?',
+      'What\'s the most basic thing you still can\'t do?',
+      'What\'s the worst you\'ve ever failed at something?',
     ],
     [
-      'What basic life skill are you hiding that you can\'t do?',
-      'What childish thing do you still do in secret?',
-      'What did you pretend to have done before?',
-      'What did you quit after telling everyone about it?',
+      'What\'s your least proud first?',
+      'What did you do for the first time way too late?',
     ],
     [
-      'What are you scared of that you\'d never admit?',
-      'What\'s a normal thing you\'ve still never done, and how do you cover for it?',
-      'What did you find out about yourself that you wish you hadn\'t?',
+      'What\'s the biggest thing you\'ve lied about having done?',
     ],
   ],
   chaos: [
     [
-      'When did you fart and let someone else take the blame?',
-      'When did your clothes fail you in public?',
-      'What do you talk to that can\'t talk back?',
-      'What\'s the longest you\'ve gone without showering, and why?',
+      'What\'s the longest you\'ve gone without showering?',
+      'What\'s the worst time you\'ve ever farted?',
     ],
     [
-      'Where were you when you didn\'t make it to the bathroom?',
-      'What did you do after clogging someone else\'s toilet?',
-      'What have you done to a roommate\'s stuff?',
-      'Whose toothbrush, towel or underwear have you used?',
-      'What did you ruin at someone else\'s house?',
-      'What did you find snooping through someone\'s stuff?',
+      'What\'s the worst scandal that happened this semester?',
+      'What\'s the worst place you\'ve ever shit yourself?',
+      'What\'s the worst thing you\'ve done in someone else\'s bathroom?',
     ],
     [
-      'What do your parents still not know about?',
-      'What search would you die if this room saw?',
-      'What\'s in your camera roll that you\'d hate to explain?',
-      'What did your parents walk in on you doing?',
-      'What friend\'s secret did you accidentally spill?',
-      'What\'s the most embarrassing reason you\'ve seen a doctor?',
-      'What are you lying to someone in this room about?',
-      'What\'s the grossest thing you do when nobody\'s home?',
+      'What\'s the worst thing in your camera roll?',
+      'What\'s the weirdest thing you do when you\'re home alone?',
     ],
+  ],
+};
+
+/**
+ * Prompts that feed one part of the show. People writing aren't told which: they'd write for the round
+ * and not for the story.
+ *   photo  a picture, for the Evidence questions
+ *   blank  any question from above, but the writer has to black out part of the answer, for the Redacted
+ *          ones. No prompts of its own
+ *   quick  a headline, short enough to read at speed, for the Speed Trial. The prompt isn't shown with the
+ *          story, so the answer has to make sense alone
+ *   last   the big one, for the Verdict
+ */
+export type PromptStyle = 'photo' | 'blank' | 'quick' | 'last';
+export const STYLED: Record<Exclude<PromptStyle, 'blank'>, { categoryId: string; prompt: string }[]> = {
+  photo: [
+    { categoryId: 'money', prompt: 'Show us the dumbest thing you own.' },
+    { categoryId: 'chaos', prompt: 'Show us your screen time.' },
+    { categoryId: 'chaos', prompt: 'Show us the worst photo in your camera roll.' },
+  ],
+  quick: [
+    { categoryId: 'night', prompt: 'Write the news headline for your worst night out.' },
+    { categoryId: 'cringe', prompt: 'Write the news headline for your love life.' },
+    { categoryId: 'academic', prompt: 'Write the news headline for your worst day at work or school.' },
+    { categoryId: 'money', prompt: 'Write the news headline for your worst money decision.' },
+    { categoryId: 'wins', prompt: 'Write the news headline for the worst thing you\'ve gotten away with.' },
+    { categoryId: 'chaos', prompt: 'Write the news headline for your most embarrassing moment.' },
+  ],
+  last: [
+    { categoryId: 'chaos', prompt: 'What\'s the worst thing you\'ve done that nobody here knows about?' },
+    { categoryId: 'chaos', prompt: 'What are you taking to the grave?' },
   ],
 };
 
@@ -201,9 +194,9 @@ export const OPENERS = ['I never told anyone, but ', 'It started when ', 'To thi
  * missing: what was said, who was there, how long it went on, the cover-up, and how it ended.
  */
 export const DIGS: { has: RegExp; ask: string[] }[] = [
-  { has: /["“”]|\b(said|told|texted|yelled|asked|whispered|wrote|replied|lied)\b/i, ask: ['What did you actually say? Quote yourself.', 'What did you tell people instead?'] },
-  { has: /\b(he|she|they|we|mom|dad|parents?|sister|brother|roommate|friend|boss|professor|teacher|ex|date|neighbou?r|landlord|stranger|cousin|coworker|grandma|grandpa|boyfriend|girlfriend|everyone|nobody|someone)\b/i, ask: ['Who was there? No names, just who they are to you.', 'Who would be the worst person to find out?'] },
-  { has: /\d|\b(once|twice|every|years?|months?|weeks?|days?|hours?|minutes?|all night|still|always|again)\b/i, ask: ['How long did it go on? How many times?', 'Put a number on it. The number is always the funny part.'] },
+  { has: /["“”]|\b(said|told|texted|yelled|asked|whispered|wrote|replied|lied)\b/i, ask: ['What did you actually say?', 'What did you tell people instead?'] },
+  { has: /\b(he|she|they|we|mom|dad|parents?|sister|brother|roommate|friend|boss|professor|teacher|ex|date|neighbou?r|landlord|stranger|cousin|coworker|grandma|grandpa|boyfriend|girlfriend|everyone|nobody|someone)\b/i, ask: ['Who else was there? No names.', 'Who would be the worst person to find out?'] },
+  { has: /\d|\b(once|twice|every|years?|months?|weeks?|days?|hours?|minutes?|all night|still|always|again)\b/i, ask: ['How long did it go on?', 'How many times has it happened?'] },
   { has: /\b(hid|hide|hiding|lied|lie|pretend(ed)?|blamed|covered|cover|deleted|denied|secretly|act(ed)? like|snuck|threw|replaced|ran|left)\b/i, ask: ['What did you do so nobody would find out?', 'How did you get out of it?'] },
-  { has: /\b(now|still|never|since|ended|after|then|turns out|finally|today|afterwards|later)\b/i, ask: ['And then what? What happened right after?', 'Who still doesn’t know?', 'What happens every time you think about it?'] },
+  { has: /\b(now|still|never|since|ended|after|then|turns out|finally|today|afterwards|later)\b/i, ask: ['What happened right after?', 'Who still doesn’t know?', 'What happens every time you think about it?'] },
 ];

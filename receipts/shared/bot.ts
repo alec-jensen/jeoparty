@@ -5,7 +5,6 @@ import { CHOICES, type Action, type ClueView, type View } from './types.ts';
 export function options(clue: ClueView, me: string): string[] {
   if (clue.onTrialIds.includes(me)) return [];
   if (clue.style === 'verdict') return ['guilty', 'innocent'];
-  if (clue.options) return clue.options.filter((o) => !o.mine).map((o) => o.id);
   return clue.suspects.filter((id) => id !== me);
 }
 
@@ -20,8 +19,10 @@ export function moves(view: View, rng: () => number = Math.random): Action[] {
       const tiles = view.board!.columns.flatMap((c) => c.tiles).filter((t) => !t.used);
       return view.pickerId === me && tiles.length ? [{ type: 'pick', tileId: any(tiles).id }] : [];
     }
-    case 'bluff':
-      return view.bluff!.doneIds.includes(me) ? [] : [{ type: 'bluff', text: `${any(['a haunted', 'my', 'the wrong', 'a stolen'])} ${any(['kazoo', 'canoe', 'lasagna', 'goose', 'trombone', 'futon'])}` }];
+    case 'fill':
+      return view.fill!.doneIds.includes(me) ? [] : [{ type: 'fill', text: `${any(['a haunted', 'my', 'the wrong', 'a stolen'])} ${any(['kazoo', 'canoe', 'lasagna', 'goose', 'trombone', 'futon'])}` }];
+    case 'judge':
+      return view.judge!.stage !== 'vote' || view.judge!.isMine || view.judge!.myVote !== null ? [] : [{ type: 'judge', right: rng() < 0.4 }];
     case 'clue': {
       const choices = options(view.clue!, me);
       return view.clue!.myPick || !choices.length ? [] : [{ type: 'guess', pick: any(choices), allIn: rng() < 0.25 }];

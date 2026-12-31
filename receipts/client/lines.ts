@@ -5,11 +5,10 @@ import { vary } from './vary.ts';
 const LINES = {
   clue: ['One of these people is lying to your face.', 'Somebody in this room just stopped breathing.', 'Look around. Who’s suddenly fascinated by the floor?', 'You eat with these people.', 'Someone thought this would stay secret.', 'Statistically, it’s the quiet one.', 'Remember: you chose these friends.'],
   evidence: ['There’s photographic evidence. Of course there is.', 'Somebody took this. On purpose.', 'Exhibit A. There should not be an exhibit A.'],
-  redacted: ['Four of these are lies. One is much worse.', 'The truth is up there. Good luck telling.', 'We had to black it out. You’ll see why.'],
+  redacted: ['We had to black it out. You’ll see why.', 'Whatever you’re thinking, it’s worse.', 'Somebody typed this about themselves. On purpose.'],
   verdict: ['Don’t look at us. Look at them.', 'Innocent until the room gets bored.', 'Study that face. That’s a practiced face.'],
   versus: ['One of them did it. The other is loving this.', 'Two suspects. One conscience.', 'They both look guilty. One has a reason.'],
   slow: ['Take your time. Actually, don’t.', 'Every word costs you.', 'How sure are you? How sure, really?'],
-  bluff: ['Lie well. Your friends are counting on you not to.', 'Make it believable. Look who you’re dealing with.', 'Now everyone’s a liar.'],
   answers: ['The room has made up its mind.', 'Bold accusations. Let’s see.', 'These friendships were nice while they lasted.', 'Interesting. Very interesting.', 'Nobody is going to be normal about this.'],
   nobody: ['Nobody. Not one of you.', 'You all looked right at them.', 'A flawless crime.', 'They’ve been waiting all night for this.', 'Terrifying, honestly.'],
   everyone: ['Unanimous. That’s who you are to them.', 'Not one person hesitated.', 'You have a reputation, and it’s this.', 'Everybody knew. Everybody.'],

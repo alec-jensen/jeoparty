@@ -10,7 +10,7 @@ import { audio, music, riser, sfx, unlockAudio, useCues, useTicks, type Track } 
 import { Backdrop, setting3d, stage, useScene, type Actor, type Drama, type Mood3, type Rect, type Scene3D } from './stage.tsx';
 import {
   Avatar, AwardCards, byId, DoubledDown, Leaderboard, Notice, pts, ranked, Reactions, Receipt, RecapList, SlowText, Timer,
-  Toggles, Unmask, useFit, useImpact, useReveal, Wordmark, type Reveal,
+  Restored, Toggles, Unmask, useFit, useImpact, useReveal, Wordmark, type Reveal,
 } from './ui.tsx';
 
 type FinalePage = 'over' | 'third' | 'second' | 'blackout' | 'winner' | 'awards' | 'recap';
@@ -23,7 +23,8 @@ function dramaFor(view: View, reveal: Reveal, page: FinalePage): Drama {
   switch (view.phase) {
     case 'intro': return { dim: view.act?.kind === 'final' ? 0.55 : 0.2 };
     case 'board': return { dim: 0, focus: view.pickerId };
-    case 'bluff': return { dim: 0.3 };
+    case 'fill': return { dim: 0.3 };
+    case 'judge': return { dim: view.judge!.stage === 'named' ? 0.35 : 0.5 };
     case 'clue': return view.act?.kind === 'final' ? { dim: 0.68 } : trial ? { dim: 0.55, focus: trial, push: 0.25 } : { dim: 0.32 };
     case 'match': return { dim: 0.3, focus: view.match?.targetId };
     case 'match_reveal': return view.matchReveal!.step < view.matchReveal!.items.length ? { dim: 0.45 } : { dim: 0 };
@@ -66,7 +67,7 @@ function castFor(view: View, reveal: Reveal, page: string): Actor[] {
   const places = view.phase === 'over' ? PLACES[page as FinalePage] : undefined;
   // Whoever has been called up is on the podium.
   const podium = places === undefined ? null : new Set(top.filter((_, i) => top.length - i <= places).map((p) => p.id));
-  const done = new Set(view.clue?.answeredIds ?? view.bluff?.doneIds ?? view.match?.doneIds ?? view.wager?.doneIds ?? view.vote?.doneIds ?? []);
+  const done = new Set(view.clue?.answeredIds ?? view.fill?.doneIds ?? view.match?.doneIds ?? view.wager?.doneIds ?? view.vote?.doneIds ?? []);
   const mood = (id: string, online: boolean): { mood: Mood3; star?: boolean } => {
     if (!online) return { mood: 'asleep' };
     switch (view.phase) {
@@ -74,9 +75,11 @@ function castFor(view: View, reveal: Reveal, page: string): Actor[] {
       case 'over': return { mood: places !== undefined && places < 3 ? (page === 'blackout' ? 'nervous' : 'watch') : 'dance' };
       case 'intro': return { mood: 'cheer' };
       case 'board': return id === view.pickerId ? { mood: 'pick', star: true } : { mood: 'idle' };
-      case 'clue': case 'bluff': case 'match': case 'wager': case 'vote':
+      case 'clue': case 'fill': case 'match': case 'wager': case 'vote':
         if (view.clue?.onTrialIds.includes(id) || view.match?.targetId === id) return { mood: 'nervous', star: true };
         return { mood: done.has(id) ? 'ready' : 'think' };
+      // Nobody can be seen to have voted, or to be the one who can't: that would be the author of the guess.
+      case 'judge': return { mood: !view.judge!.byIds.includes(id) ? 'watch' : view.judge!.right ? 'cheer' : 'sad', star: view.judge!.byIds.includes(id) };
       case 'reveal': case 'rapsheet':
         if (reveal.stage !== 'shown') return reveal.doubled.includes(id) ? { mood: reveal.stage === 'rising' ? 'nervous' : 'swagger', star: true } : { mood: 'watch' };
         if (result?.authorId === id) return { mood: 'caught', star: true };
@@ -276,20 +279,50 @@ function Screen({ view, skew, reveal, onRect, onPage, live, loud, leader }: { li
           <TvBoard columns={view.board!.columns} onRect={onRect} />
         </>
       );
-    case 'bluff': {
-      const bluff = view.bluff!;
+    case 'fill': {
+      const fill = view.fill!;
       return (
-        <div class="tv-clue" key={bluff.id}>
+        <div class="tv-clue" key={fill.id}>
           <div class="tv-clue-main">
-            <Receipt category={bluff.category} value={bluff.special ? `⚡ DOUBLE TROUBLE ${pts(bluff.value)}` : pts(bluff.value)} text={bluff.text} photo={bluff.photo} />
-            <div class="suspects-wall">
+            <Receipt category={fill.category} value={fill.special ? `⚡ DOUBLE TROUBLE ${pts(fill.value)}` : pts(fill.value)} text={fill.text} photo={fill.photo} />
+            <div class="suspects-wall judging">
               <h2>What's under the ink?</h2>
-              <p class="tv-hint">Write a fake on your phone. You score for everyone who believes it.</p>
-              <p class="caption">{line('bluff', bluff.id)}</p>
+              <p class="tv-hint">Type your guess on your phone.</p>
+              <p class="caption">{line('redacted', fill.id)}</p>
             </div>
           </div>
           <Timer view={view} skew={skew} />
-          <Ready view={view} done={bluff.doneIds} />
+          <Ready view={view} done={fill.doneIds} />
+        </div>
+      );
+    }
+    case 'judge': {
+      const judge = view.judge!;
+      const writers = judge.byIds.map((id) => byId(view, id)).filter((p) => !!p);
+      return (
+        <div class="tv-clue" key={judge.id}>
+          <div class="tv-clue-main">
+            <Receipt category={judge.category} value={judge.special ? `⚡ DOUBLE TROUBLE ${pts(judge.value)}` : pts(judge.value)} text={<Restored result={{ text: judge.text, blank: judge.blank, style: 'redacted' }} />} photo={judge.photo} />
+            <div class="suspects-wall judging" key={`${judge.number}${judge.stage}`}>
+              {judge.stage === 'truth' ? (
+                <><h2>It really was</h2><ul class="tv-options"><li>{judge.blank}</li></ul></>
+              ) : (
+                <>
+                  <p class="tv-hint">Guess {judge.number} of {judge.of}</p>
+                  <ul class="tv-options"><li>{judge.guess}</li></ul>
+                  {judge.stage === 'vote' ? (
+                    <><h2>Did they get it?</h2><p class="tv-hint">{judge.votes} of {judge.voters} votes in</p></>
+                  ) : (
+                    <>
+                      <div class={judge.right ? 'banner lime' : 'banner pink'}>{judge.right ? '✓ Got it' : '✕ Nope'}{judge.yes + judge.no > 0 && ` · ${judge.yes} yes, ${judge.no} no`}</div>
+                      <div class="wall small">{writers.map((p, i) => <div class="mugshot" key={p.id} style={{ '--i': i }}><Avatar player={p} size="calc(clamp(52px, 13vmin, 190px) * var(--fit, 1))" /><b>{p.name}</b></div>)}</div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+          {judge.stage === 'vote' && <Timer view={view} skew={skew} />}
         </div>
       );
     }
@@ -309,9 +342,6 @@ function Screen({ view, skew, reveal, onRect, onPage, live, loud, leader }: { li
             <div class="suspects-wall">
               <h2>{heading(view)}</h2>
               {!clue.number && <p class="caption">{line(clue.style === 'who' ? 'clue' : clue.style, clue.id)}</p>}
-              {clue.options ? (
-                <ul class="tv-options">{clue.options.map((o) => <li key={o.id}>{o.text}</li>)}</ul>
-              ) : (
                 <div class={`wall n${wall.length}`}>
                   {wall.map((id, i) => {
                     const p = byId(view, id);
@@ -323,7 +353,6 @@ function Screen({ view, skew, reveal, onRect, onPage, live, loud, leader }: { li
                     ) : null;
                   })}
                 </div>
-              )}
             </div>
           </div>
           <Timer view={view} skew={skew} />
@@ -401,7 +430,7 @@ function Controls({ view, room }: { view: View; room: Room }) {
     <>
       <button class="icon" aria-label={view.paused ? 'Resume' : 'Pause'} onClick={send('pause')}>{view.paused ? '▶' : '⏸'}</button>
       <button class="icon" aria-label={showing ? 'Next' : "Time's up"} disabled={view.paused} onClick={send(showing ? 'next' : 'revealNow')}>⏭</button>
-      {(view.phase === 'clue' || view.phase === 'bluff') && <button class="icon" aria-label="Skip this story" title="Skip this story" disabled={view.paused} onClick={send('skip')}>⏩</button>}
+      {['clue', 'fill', 'judge'].includes(view.phase) && <button class="icon" aria-label="Skip this story" title="Skip this story" disabled={view.paused} onClick={send('skip')}>⏩</button>}
       {view.phase !== 'vote' && <button class="tiny" disabled={view.paused} onClick={send('skipRound')}>Skip round ⏭</button>}
       <button class="icon" aria-label="End the show" title="End the show" onClick={() => confirm('End the show now and go to the results?') && room.send({ type: 'end' })}>⏹</button>
     </>
@@ -439,7 +468,7 @@ export function Tv({ code }: { code: string }) {
   useScene(view ? sceneFor(view, rect, page) : { kind: 'ambient', mood: 'lobby' });
   const actors = view ? castFor(view, reveal, page) : [];
   const floor: [number, number] = !view || view.phase === 'intro' ? [0.05, 0.95] : view.phase === 'lobby' ? [0.27, 1] : view.phase === 'over' ? [0, 1] : [0, 0.8];
-  const drama = view ? { ...dramaFor(view, reveal, page), pulse: urgent && ['clue', 'bluff', 'match', 'wager', 'vote'].includes(view.phase) } : { dim: 0 };
+  const drama = view ? { ...dramaFor(view, reveal, page), pulse: urgent && ['clue', 'fill', 'match', 'wager', 'vote'].includes(view.phase) } : { dim: 0 };
   useEffect(() => stage.drama(drama), [JSON.stringify(drama)]);
   const cast = JSON.stringify([actors, floor]);
   useEffect(() => stage.cast(actors, floor), [cast]);
@@ -495,7 +524,7 @@ export function Tv({ code }: { code: string }) {
 /** The last few seconds of a question. On its own, so the clock doesn't redraw the whole screen. */
 function Ticks({ view, skew, loud, onUrgent }: { view: View; skew: number; loud: boolean; onUrgent: (on: boolean) => void }) {
   const left = useCountdown(view.deadline, skew);
-  useTicks(left, loud && ['clue', 'bluff', 'match', 'wager', 'vote'].includes(view.phase));
+  useTicks(left, loud && ['clue', 'fill', 'match', 'wager', 'vote'].includes(view.phase));
   const urgent = left !== null && left < 5500 && !view.paused;
   useEffect(() => onUrgent(urgent), [urgent]);
   return null;

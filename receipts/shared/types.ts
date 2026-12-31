@@ -4,7 +4,8 @@ export type Phase =
   | 'lobby'
   | 'intro'        // act title card
   | 'board'        // picker chooses a tile
-  | 'bluff'        // everyone writes a fake for the blacked-out words
+  | 'fill'         // everyone guesses the blacked-out words
+  | 'judge'        // the real words, then each guess for the room to vote on
   | 'clue'         // everyone accuses someone
   | 'reveal'       // one story unmasked
   | 'rapsheet'     // the speed-round stories unmasked one after another
@@ -18,7 +19,7 @@ export type Phase =
 export type QuestionStyle =
   | 'who'          // who did this?
   | 'evidence'     // the same, from the photo alone
-  | 'redacted'     // some words are blacked out: spot the real ones among everyone's fakes
+  | 'redacted'     // some words are blacked out: what were they?
   | 'verdict'      // one name: guilty or innocent?
   | 'versus'       // one of these two did it
   | 'slow';        // the story comes out a few words at a time
@@ -97,8 +98,6 @@ export interface ClueView {
   style: QuestionStyle;
   /** Verdict: whose name is on trial. */
   accusedId: string | null;
-  /** Redacted: the real words and the fakes, in no telling order. `mine` is your own fake. */
-  options: { id: string; text: string; mine: boolean }[] | null;
   /** People with their name on the line, who don't get to answer this one. */
   onTrialIds: string[];
   category: string;
@@ -130,8 +129,6 @@ export interface Result {
   id: string;
   style: QuestionStyle;
   accusedId: string | null;
-  /** Redacted: who wrote what. `real` is the truth. */
-  options: { id: string; text: string; real: boolean; byIds: string[] }[] | null;
   /** The blacked-out words. */
   blank: string | null;
   category: string;
@@ -171,7 +168,7 @@ export interface MatchRevealView {
   gains: Record<string, number>;
 }
 
-export interface BluffView {
+export interface FillView {
   id: string;
   category: string;
   value: number;
@@ -182,6 +179,33 @@ export interface BluffView {
   /** True only in the author's own view. */
   isMine: boolean;
   doneIds: string[];
+}
+
+export interface JudgeView {
+  id: string;
+  category: string;
+  value: number;
+  special: boolean;
+  text: string;
+  photo: string | null;
+  /** What was really there. */
+  blank: string;
+  /** The truth on its own; a guess to vote on; whose it was. */
+  stage: 'truth' | 'vote' | 'named';
+  number: number;
+  of: number;
+  guess: string | null;
+  /** Whose guess it is. Empty until the vote is over. */
+  byIds: string[];
+  right: boolean | null;
+  yes: number;
+  no: number;
+  /** How many have voted, and how many can. Never who: whoever is missing wrote it. */
+  votes: number;
+  voters: number;
+  myVote: boolean | null;
+  /** True only in the view of whoever wrote it. */
+  isMine: boolean;
 }
 
 export interface VoteView {
@@ -236,7 +260,8 @@ export interface View {
   act: ActView | null;
   board: BoardView | null;
   pickerId: string | null;
-  bluff: BluffView | null;
+  fill: FillView | null;
+  judge: JudgeView | null;
   clue: ClueView | null;
   result: Result | null;
   /** Speed round: which unmasking we're on. */
@@ -264,7 +289,8 @@ export type Action =
   | { type: 'match'; storyId: string; pick: string }
   | { type: 'matchDone' }
   | { type: 'choose'; storyIds: string[] }
-  | { type: 'bluff'; text: string }
+  | { type: 'fill'; text: string }
+  | { type: 'judge'; right: boolean }
   | { type: 'wager'; amount: number }
   | { type: 'vote'; storyId: string }
   | { type: 'hold' }

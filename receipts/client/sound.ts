@@ -294,9 +294,9 @@ export function useCues(view: View | null, big: boolean) {
       players: view.players.length,
       asked: view.players.filter((p) => p.online && !view.clue?.onTrialIds.includes(p.id)).length,
       open: view.open,
-      answered: view.clue?.answeredIds.length ?? view.bluff?.doneIds.length ?? view.wager?.doneIds.length ?? view.vote?.doneIds.length ?? view.match?.doneIds.length ?? 0,
+      answered: view.clue?.answeredIds.length ?? view.fill?.doneIds.length ?? view.judge?.votes ?? view.wager?.doneIds.length ?? view.vote?.doneIds.length ?? view.match?.doneIds.length ?? 0,
       act: view.act?.number ?? 0,
-      key: `${view.phase}:${view.clue?.id ?? ''}:${view.act?.number ?? ''}`,
+      key: `${view.phase}:${view.clue?.id ?? (view.judge ? `${view.judge.number}${view.judge.stage}` : '')}:${view.act?.number ?? ''}`,
     };
     const before = last.current;
     last.current = now;
@@ -316,7 +316,11 @@ export function useCues(view: View | null, big: boolean) {
       // The answer is coming up without everyone having locked in: time ran out.
       case 'reveal': if (big && before.phase === 'clue' && before.answered < before.asked) sfx.alarm(); break;
       case 'board': big ? sfx.deal() : view.pickerId === view.me?.id && sfx.yourTurn(); break;
-      case 'bluff': if (big) sfx.print(); else haptic('alert'); break;
+      case 'fill': if (big) sfx.print(); else haptic('alert'); break;
+      case 'judge':
+        if (view.judge!.stage === 'vote') big ? sfx.flip() : haptic('alert');
+        else if (big) view.judge!.stage === 'truth' ? sfx.reveal() : view.judge!.right ? sfx.correct() : sfx.wrong();
+        break;
       case 'clue': if (big) view.clue?.special ? sfx.airhorn() : sfx.print(); else sfx.flip(); break;
       case 'match': case 'wager': if (big) sfx.whoosh(); break;
       case 'vote': if (big) sfx.applause(); break;

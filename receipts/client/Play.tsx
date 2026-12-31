@@ -77,7 +77,6 @@ export function heading(view: View): string {
   const accused = byId(view, clue.accusedId)?.name ?? 'they';
   switch (clue.style) {
     case 'evidence': return clue.photo ? 'Whose is this?' : 'Who did this?';
-    case 'redacted': return 'What’s under the ink?';
     case 'verdict': return `Did ${accused} do it?`;
     case 'versus': return 'Which one did it?';
     default: return 'Who did this?';
@@ -102,12 +101,6 @@ function Guessing({ view, room }: { view: View; room: Room }) {
         {(['guilty', 'innocent'] as const).map((k) => <button key={k} class={`big ${k}${picked === k ? ' picked' : ''}`} disabled={!!picked} onClick={() => send(k)}>{k === 'guilty' ? '🔨 Guilty' : '😇 Innocent'}</button>)}
       </div>
     );
-  } else if (clue.options) {
-    answers = (
-      <div class="options">
-        {clue.options.map((o) => <button key={o.id} class={picked === o.id ? 'picked' : ''} disabled={!!picked || o.mine} onClick={() => send(o.id)}>{o.text}{o.mine && <small>your fake</small>}</button>)}
-      </div>
-    );
   } else {
     answers = (
       <div class={`lineup n${clue.suspects.length}`}>
@@ -127,7 +120,7 @@ function Guessing({ view, room }: { view: View; room: Room }) {
   return (
     <Card fit={`${clue.id}${!!picked}`} foot={
       <>
-        {clue.isMine && !trial && <div class="banner pink">🤫 This one's yours. {clue.style === 'verdict' || clue.style === 'redacted' ? 'Pick anything, to blend in.' : 'Frame somebody.'}</div>}
+        {clue.isMine && !trial && <div class="banner pink">🤫 This one's yours. {clue.style === 'verdict' ? 'Pick anything, to blend in.' : 'Frame somebody.'}</div>}
         {canDouble && (
           <button class={double ? 'allin on' : 'allin'} aria-pressed={double} onClick={() => { sfx.coins(); setDouble(!double); }}>
             💰 Double down <small>×2 if right, −{pts(clue.value)} if wrong · {me.allIns} left</small>
@@ -143,20 +136,50 @@ function Guessing({ view, room }: { view: View; room: Room }) {
   );
 }
 
-function Bluffing({ view, room }: { view: View; room: Room }) {
+function Filling({ view, room }: { view: View; room: Room }) {
   const [text, setText] = useState('');
-  const bluff = view.bluff!;
+  const fill = view.fill!;
   return (
-    <Card fit={`${bluff.id}${!!bluff.mine}`} foot={bluff.mine ? (
-      <div class="panel center"><h2>“{bluff.mine}”</h2><p class="muted">Let's see who falls for it. {bluff.doneIds.length}/{taking(view, bluff.doneIds)} in.</p></div>
+    <Card fit={`${fill.id}${!!fill.mine}`} foot={fill.mine ? (
+      <div class="panel center"><h2>“{fill.mine}”</h2><p class="muted">Locked in. {fill.doneIds.length}/{taking(view, fill.doneIds)} in.</p></div>
     ) : (
-      <form class="stack" onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; sfx.lock(); room.send({ type: 'bluff', text }); }}>
-        <p class="center">{bluff.isMine ? '🤫 This one’s yours. Write a fake to throw them off.' : 'Make up what’s under the ink. You score when people believe you.'}</p>
-        <input value={text} onInput={(e) => setText(e.currentTarget.value)} maxLength={MAX_BLANK_CHARS} placeholder="Something believable" aria-label="Your fake" autoComplete="off" enterKeyHint="send" />
-        <button class="cta" disabled={!text.trim()}>Slip it in</button>
+      <form class="stack" onSubmit={(e) => { e.preventDefault(); if (!text.trim()) return; sfx.lock(); room.send({ type: 'fill', text }); }}>
+        <p class="center">{fill.isMine ? '🤫 This one’s yours. Type anything, so nobody can tell. It won’t be shown.' : 'What’s under the ink? The room decides if you got it.'}</p>
+        <input value={text} onInput={(e) => setText(e.currentTarget.value)} maxLength={MAX_BLANK_CHARS} placeholder="Your guess" aria-label="Your guess" autoComplete="off" enterKeyHint="send" />
+        <button class="cta" disabled={!text.trim()}>Lock it in</button>
       </form>
     )}>
-      <Receipt category={bluff.category} value={bluff.special ? `⚡ ${pts(bluff.value)}` : pts(bluff.value)} text={bluff.text} photo={bluff.photo} />
+      <Receipt category={fill.category} value={fill.special ? `⚡ ${pts(fill.value)}` : pts(fill.value)} text={fill.text} photo={fill.photo} />
+    </Card>
+  );
+}
+
+/** Is this guess close enough? Nobody is told whose it is until the vote is over. */
+function Judging({ view, room }: { view: View; room: Room }) {
+  const judge = view.judge!;
+  if (judge.stage === 'truth') return <div class="on-trial"><p>It really was</p><h1>“{judge.blank}”</h1><p class="muted">{judge.of ? 'Now let’s see what everyone said.' : 'And nobody had a guess.'}</p></div>;
+  if (judge.stage === 'named') {
+    const names = judge.byIds.map((id) => byId(view, id)?.name).filter(Boolean).join(' & ');
+    return <div class="on-trial"><div class={judge.right ? 'banner lime' : 'banner pink'}>{judge.right ? '✓ The room says yes' : '✕ The room says no'}</div><h1>“{judge.guess}”</h1><h2>{judge.isMine ? 'That was you' : names}</h2></div>;
+  }
+  const vote = (right: boolean) => { sfx.lock(); room.send({ type: 'judge', right }); };
+  return (
+    <Card fit={`${judge.number}${judge.myVote}`} foot={judge.isMine ? (
+      <div class="on-trial"><h2>This one’s yours.</h2><p>Say nothing. They’re voting.</p></div>
+    ) : (
+      <>
+        <h2 class="center">{judge.myVote === null ? 'Did they get it?' : `${judge.votes}/${judge.voters} votes in`}</h2>
+        <div class="two">
+          <button class={`big innocent${judge.myVote === true ? ' picked' : ''}`} onClick={() => vote(true)}>✓ Got it</button>
+          <button class={`big guilty${judge.myVote === false ? ' picked' : ''}`} onClick={() => vote(false)}>✕ Nope</button>
+        </div>
+      </>
+    )}>
+      <div class="outcome">
+        <p class="muted">Guess {judge.number} of {judge.of}</p>
+        <h1 class="judged-guess">“{judge.guess}”</h1>
+        <p>It really was <mark>{judge.blank}</mark></p>
+      </div>
     </Card>
   );
 }
@@ -398,7 +421,7 @@ function Verdict({ view, room }: { view: View; room: Room }) {
           <Avatar player={author} size="calc(150px * var(--fit, 1))" />
           <div class="culprit-name">{mine ? 'It was you' : author.name}</div>
           {mine && <h2>Your turn. Explain yourself.</h2>}
-          {mine && result.authorDelta + result.frameBonus > 0 && <span class="pill lime">{signed(result.authorDelta + result.frameBonus)} for fooling people</span>}
+          {mine && result.authorDelta + result.frameBonus > 0 && <span class="pill lime">{signed(result.authorDelta + result.frameBonus)} for {result.style === 'redacted' ? 'stumping' : 'fooling'} people</span>}
           <p class="quote"><Restored result={result} /></p>
         </div>
       )}
@@ -519,7 +542,8 @@ export function Play({ view, room }: { view: View; room: Room }) {
         </>
       );
       break;
-    case 'bluff': body = <Bluffing key={view.bluff!.id} view={view} room={room} />; break;
+    case 'fill': body = <Filling key={view.fill!.id} view={view} room={room} />; break;
+    case 'judge': body = <Judging key={`${view.judge!.number}${view.judge!.stage}`} view={view} room={room} />; break;
     case 'clue': body = <Guessing key={view.clue!.id} view={view} room={room} />; break;
     case 'reveal':
     case 'rapsheet': body = result ? <Verdict key={result.id} view={view} room={room} /> : <p class="center muted">Next one coming…</p>; break;
@@ -530,7 +554,7 @@ export function Play({ view, room }: { view: View; room: Room }) {
     case 'over': body = <Results view={view} room={room} live={live.current} />; break;
   }
 
-  const timed = ['board', 'bluff', 'clue', 'match', 'wager', 'vote'].includes(view.phase);
+  const timed = ['board', 'fill', 'clue', 'match', 'wager', 'vote'].includes(view.phase) || view.judge?.stage === 'vote';
   return (
     <div class="play">
       <header class="topbar">

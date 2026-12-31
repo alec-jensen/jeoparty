@@ -2,7 +2,7 @@ import { BASE } from './base.ts';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ALIENS, alienPicture } from '../shared/aliens.ts';
-import { AVATAR_COLORS, buildUp, REDACTED, type Award, type PublicPlayer, type RecapItem, type Result, type View } from '../shared/types.ts';
+import { AVATAR_COLORS, buildUp, type Award, type PublicPlayer, type RecapItem, type Result, type View } from '../shared/types.ts';
 import { useCountdown, type Reaction } from './lib.ts';
 import { audio, sfx } from './sound.ts';
 import { setting3d, stage } from './stage.tsx';
@@ -223,12 +223,11 @@ export function DoubledDown({ view, reveal }: { view: View; reveal: Reveal }) {
   );
 }
 
-interface Choice { key: string; label: string; player?: PublicPlayer; by?: string; right: boolean }
+interface Choice { key: string; label: string; player?: PublicPlayer; right: boolean }
 
 /** What could be picked on a question, whatever its style. */
 function choicesOf(view: View, r: Result): Choice[] {
   if (r.style === 'verdict') return ['guilty', 'innocent'].map((key) => ({ key, label: key === 'guilty' ? '🔨 Guilty' : '😇 Innocent', right: (key === 'guilty') === (r.accusedId === r.authorId) }));
-  if (r.style === 'redacted') return (r.options ?? []).map((o) => ({ key: o.id, label: o.text, right: o.real, by: o.real ? 'The truth' : o.byIds.map((id) => byId(view, id)?.name).filter(Boolean).join(' & ') || 'Made up by the house' }));
   return r.suspects.map((id) => ({ key: id, label: byId(view, id)?.name ?? '', player: byId(view, id), right: id === r.authorId })).filter((c) => c.player);
 }
 
@@ -240,7 +239,7 @@ export function answerLine(view: View, r: Result): string {
 }
 
 /** A story with its blacked-out words put back and marked. */
-export function Restored({ result }: { result: Result }) {
+export function Restored({ result }: { result: Pick<Result, 'text' | 'blank' | 'style'> }) {
   if (!result.blank || result.style !== 'redacted') return <>{result.text}</>;
   const at = result.text.indexOf(result.blank);
   return <>{result.text.slice(0, at)}<mark>{result.blank}</mark>{result.text.slice(at + result.blank.length)}</>;
@@ -255,41 +254,51 @@ export function Unmask({ view, revealed, caption }: { view: View; revealed: bool
     .map((choice) => ({ choice, voters: result.rows.filter((r) => r.pick === choice.key).map((r) => ({ player: byId(view, r.playerId)!, allIn: r.allIn })).filter((v) => v.player) }))
     .sort((a, b) => b.voters.length - a.voters.length);
   const scorers = result.rows.filter((r) => r.delta !== 0).sort((a, b) => b.delta - a.delta);
-  const redacted = result.style === 'redacted' && !revealed;
+  // By now the room has seen the real words and judged every guess. All that's left is who got it, and whose it was.
+  const redacted = result.style === 'redacted';
+  const got = result.rows.filter((r) => r.correct);
 
   return (
     <div class="unmask">
       <Receipt category={result.category} photo={result.photo} stamp={revealed ? 'BUSTED' : undefined}
-        text={redacted ? result.text.split(result.blank!).join(REDACTED) : result.style === 'evidence' && !revealed ? '' : <Restored result={result} />} />
+        text={result.style === 'evidence' && !revealed ? '' : <Restored result={result} />} />
       <div class="verdict">
-        <h2>{revealed ? answerLine(view, result) || 'It was…' : 'The room says…'}</h2>
-        {caption && !revealed && <p class="caption">{caption}</p>}
+        <h2>{redacted ? (revealed ? 'It was…' : 'And whose was it?') : revealed ? answerLine(view, result) || 'It was…' : 'The room says…'}</h2>
+        {caption && !redacted && !revealed && <p class="caption">{caption}</p>}
         {revealed && author && (
           <div class="culprit">
             <div class="halo"><Avatar player={author} size="calc(clamp(84px, 14vmin, 190px) * var(--fit, 1))" /></div>
             <div class="culprit-name">{author.name}</div>
             <div class="chips-row">
-              {result.authorDelta > 0 && <span class="pill lime">{signed(result.authorDelta)} for fooling people</span>}
+              {result.authorDelta > 0 && <span class="pill lime">{signed(result.authorDelta)} for {redacted ? 'stumping' : 'fooling'} people</span>}
               {result.frameBonus > 0 && <span class="pill pink">{signed(result.frameBonus)} frame job</span>}
-              {result.authorDelta === 0 && total > 0 && <span class="pill">Fooled nobody</span>}
+              {result.authorDelta === 0 && total > 0 && <span class="pill">{redacted ? 'Stumped' : 'Fooled'} nobody</span>}
             </div>
           </div>
         )}
-        {caption && revealed && <p class="caption">{caption}</p>}
-        <ul class="bars">
+        {caption && !redacted && revealed && <p class="caption">{caption}</p>}
+        {redacted ? (
+          <div class="got-it">
+            <h3>{got.length ? '✓ Got it right' : 'Nobody got it right'}</h3>
+            {got.length > 0 && <ul class="scorers">{got.map((r, i) => {
+              const p = byId(view, r.playerId);
+              return p && <li key={p.id} style={{ '--i': i }}><Avatar player={p} size="calc(26px * var(--fit, 1))" /> {p.name} {r.delta > 0 && <b>{signed(r.delta)}</b>}</li>;
+            })}</ul>}
+          </div>
+        ) : <ul class="bars">
           {bars.map(({ choice, voters }, i) => (
             <li key={choice.key} class={revealed ? (choice.right ? 'guilty' : 'innocent') : ''} style={{ '--i': i }}>
               {choice.player ? <Avatar player={choice.player} size="calc(34px * var(--fit, 1))" /> : <span class="bar-mark">{revealed ? (choice.right ? '✓' : '✕') : '•'}</span>}
               <div class="bar">
                 <div class="bar-fill" style={{ '--w': total ? voters.length / total : 0 }} />
-                <span>{choice.label}{revealed && choice.by && <small> · {choice.by}</small>}</span>
+                <span>{choice.label}</span>
               </div>
               <b>{voters.length}</b>
               <span class="voters">{voters.slice(0, 20).map(({ player, allIn }) => <span key={player.id} class={allIn ? 'voter all' : 'voter'}><Avatar player={player} size="calc(20px * var(--fit, 1))" /></span>)}</span>
             </li>
           ))}
-        </ul>
-        {revealed && scorers.length > 0 && (
+        </ul>}
+        {revealed && !redacted && scorers.length > 0 && (
           <ul class="scorers">
             {scorers.map((r, i) => {
               const p = byId(view, r.playerId);

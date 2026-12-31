@@ -75,7 +75,7 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
     me: me ? { id: me.id, isHost: me.id === room.hostId, allIns: me.allIns, claimed, stories: claimed ? [] : room.stories.filter((s) => s.authorId === me.id) } : null,
     storyTotal: room.stories.length,
     plan: phase === 'lobby' ? preview(room) : null,
-    act: null, board: null, pickerId: show?.pickerId ?? null, bluff: null, clue: null, result: null, rapsheet: null,
+    act: null, board: null, pickerId: show?.pickerId ?? null, fill: null, judge: null, clue: null, result: null, rapsheet: null,
     match: null, matchReveal: null, wager: null, vote: null, awards: null, recap: null, bestStory: null,
   };
   if (!show) return view;
@@ -95,12 +95,26 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
 
   const redact = (c: { text: string; blank?: string | null }) => (c.blank ? c.text.split(c.blank).join(REDACTED) : c.text);
 
-  if (phase === 'bluff' && show.current) {
+  if (phase === 'fill' && show.current) {
     const c = show.clues[show.current]!;
-    const bluffs = show.bluffs?.[c.id] ?? {};
-    view.bluff = {
+    const fills = show.fills?.[c.id] ?? {};
+    view.fill = {
       id: c.id, category: c.category, value: clueValue(c), special: c.special, text: redact(c), photo: c.photo,
-      mine: me ? (bluffs[me.id] ?? null) : null, isMine: !!me && c.authorId === me.id, doneIds: Object.keys(bluffs),
+      mine: me ? (fills[me.id]?.text ?? null) : null, isMine: !!me && c.authorId === me.id, doneIds: Object.keys(fills),
+    };
+  }
+
+  if (phase === 'judge' && show.current && show.judge) {
+    const c = show.clues[show.current]!;
+    const { stage, index, items, votes } = show.judge;
+    const item = stage === 'truth' ? undefined : items[index];
+    const named = stage === 'named';
+    view.judge = {
+      id: c.id, category: c.category, value: clueValue(c), special: c.special, text: c.text, photo: c.photo, blank: c.blank ?? '',
+      stage, number: index + 1, of: items.length, guess: item?.text ?? null,
+      byIds: named ? (item?.byIds ?? []) : [], right: named ? (item?.right ?? null) : null, yes: named ? (item?.yes ?? 0) : 0, no: named ? (item?.no ?? 0) : 0,
+      votes: Object.keys(votes).length, voters: room.players.filter((p) => (p.online || p.id in votes) && !item?.byIds.includes(p.id)).length,
+      myVote: me ? (votes[me.id] ?? null) : null, isMine: !!me && !!item?.byIds.includes(me.id),
     };
   }
 
@@ -111,9 +125,8 @@ export function viewFor(room: Room, viewerId: string | null, now: number, claime
     view.clue = {
       id: c.id, category: c.category, value: act?.kind === 'board' ? clueValue(c) : c.value, special: c.special,
       style: c.style ?? 'who', accusedId: c.accusedId ?? null, onTrialIds: onTrial(c),
-      options: c.style === 'redacted' ? c.options!.map((o) => ({ id: o.id, text: o.text, mine: !!me && o.byIds.includes(me.id) })) : null,
       // With only the photo to go on, the words stay on the server until the answer.
-      text: c.style === 'evidence' ? '' : c.style === 'redacted' ? redact(c) : c.text, photo: c.photo, suspects: c.suspects,
+      text: c.style === 'evidence' ? '' : c.text, photo: c.photo, suspects: c.suspects,
       number: act?.kind === 'speed' ? act.index + 1 : 0, of: act?.kind === 'speed' ? act.clueIds.length : 0,
       answeredIds: Object.keys(guesses), myPick: mine?.pick ?? null, myAllIn: mine?.allIn ?? false,
       isMine: !!me && c.authorId === me.id,

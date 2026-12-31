@@ -9,7 +9,7 @@ import { DEFAULT_CATEGORIES } from '../shared/prompts.ts';
 import type { Minutes, Pace } from '../shared/types.ts';
 
 const JUNK = [null, undefined, '', 'nope', -1, 1e99, NaN, {}, [], '__proto__', 'constructor', true];
-const TYPES = ['open', 'start', 'settings', 'categories', 'profile', 'star', 'done', 'kick', 'pick', 'guess', 'match', 'matchDone', 'choose', 'bluff', 'skipRound', 'wager', 'vote', 'hold', 'next', 'revealNow', 'skip', 'pause', 'adjust', 'rematch', 'bogus'];
+const TYPES = ['open', 'start', 'settings', 'categories', 'profile', 'star', 'done', 'kick', 'pick', 'guess', 'match', 'matchDone', 'choose', 'fill', 'judge', 'skipRound', 'wager', 'vote', 'hold', 'next', 'revealNow', 'skip', 'pause', 'adjust', 'rematch', 'bogus'];
 
 function night(seed: number) {
   let n = (seed * 7919 + 13) % 2147483647;
@@ -43,7 +43,8 @@ function night(seed: number) {
     if (!room.players.every((p) => Number.isFinite(p.score))) throw new Error('broken score');
     for (const id of [any([null, ...room.players.map((p) => p.id)])]) {
       const view = viewFor(room, id, clock);
-      if (['bluff', 'clue', 'match', 'board', 'wager'].includes(room.phase) && JSON.stringify({ ...view, me: null }).includes('authorId')) throw new Error('told a secret');
+      if (['fill', 'judge', 'clue', 'match', 'board', 'wager'].includes(room.phase) && JSON.stringify({ ...view, me: null }).includes('authorId')) throw new Error('told a secret');
+      if (view.judge?.stage === 'vote' && view.judge.byIds.length) throw new Error('named a guess too soon');
     }
   };
 
@@ -97,6 +98,6 @@ describe('a chaotic night', () => {
         throw err;
       }
     }
-    expect([...seen].sort()).toEqual(['bluff', 'board', 'clue', 'intro', 'match', 'match_reveal', 'over', 'rapsheet', 'reveal', 'vote', 'wager']);
+    expect([...seen].sort()).toEqual(['board', 'clue', 'fill', 'intro', 'judge', 'match', 'match_reveal', 'over', 'rapsheet', 'reveal', 'vote', 'wager']);
   }, 60_000);
 });

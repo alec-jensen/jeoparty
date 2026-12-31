@@ -69,6 +69,8 @@ function split(picked: Story[], settings: Settings, rng: Rng): Split {
   while (match.length < wantSets && pool.length >= 4) {
     const byAuthor = new Map<string, Story[]>();
     for (const s of pool) byAuthor.set(s.authorId, [...(byAuthor.get(s.authorId) ?? []), s]);
+    // Photos and blacked-out words are saved for the board, which makes something of them.
+    for (const pile of byAuthor.values()) pile.sort((a, b) => special(a) - special(b));
     // Draw from whoever has the most left, so nobody gets stranded.
     const piles = shuffle([...byAuthor.values()], rng).sort((a, b) => b.length - a.length);
     let style = styles[match.length % styles.length]!;
@@ -80,11 +82,10 @@ function split(picked: Story[], settings: Settings, rng: Rng): Split {
   }
 
   const speedCount = full ? plan.speed : n < 8 ? 0 : Math.min(plan.speed, Math.round(n * 0.3));
-  // The board gets first pick, so its columns can have real themes.
-  const boardTotal = pool.length - Math.min(speedCount, pool.length);
-  const ordered = clustered(pool, columnShape(Math.min(boardTotal, plan.boards[0])).rows);
-  const forBoards = ordered.slice(0, boardTotal);
-  const speed = shuffle(ordered.slice(boardTotal), rng);
+  // Whatever is quickest to read goes in the speed round. The rest is the board's, in themes where it can be.
+  const speed = shuffle([...pool].sort((a, b) => reading(a) - reading(b)).slice(0, speedCount), rng);
+  const left = pool.filter((s) => !speed.includes(s));
+  const forBoards = clustered(left, columnShape(Math.min(left.length, plan.boards[0])).rows);
 
   const boards: Story[][] = [];
   if (forBoards.length) {
@@ -95,6 +96,11 @@ function split(picked: Story[], settings: Settings, rng: Rng): Split {
   }
   return { final, match, speed, boards };
 }
+
+/** Stories the board can ask about in a way of their own. */
+const special = (s: Story) => Number(!!s.photo || !!s.blank);
+/** How slow a story is to take in. */
+const reading = (s: Story) => s.text.length + special(s) * 400;
 
 const byCategory = (stories: Story[]) => {
   const groups = new Map<string, Story[]>();
@@ -120,8 +126,9 @@ function columnShape(n: number) {
 }
 
 const MIN_FOR_FINAL = 4;
+const MAX_REDACTED = 5;
 
-const MIXED = ['Mixed Bag', 'Wild Cards', 'Loose Ends', 'Odds & Ends', 'Misc. Offences'];
+const MIXED = ['Mixed Bag', 'Assorted Shame', 'Loose Ends', 'Odds & Ends', 'Misc. Offences'];
 
 export function columnsFor(stories: Story[], titles: Map<string, string>, rng: Rng): { title: string; stories: Story[] }[] {
   const { count } = columnShape(stories.length);
@@ -195,11 +202,15 @@ export function buildShow(room: Room, rng: Rng): Show {
   const clues: Show['clues'] = {};
 
   const pick = stylist(rng);
+  // Going through everyone's guesses takes a while, so there are only so many of these.
+  let blanks = MAX_REDACTED;
   const clue = (s: Story, value: number, styles: QuestionStyle[]): string => {
     const id = `c_${s.id}`;
+    const style = pick(styles);
+    if (style === 'redacted') blanks--;
     clues[id] = {
       id, storyId: s.id, authorId: s.authorId, category: titles.get(s.categoryId) ?? 'Mixed Bag',
-      text: s.text, photo: s.photo, value, style: pick(styles), blank: s.blank ?? null, special: false, used: false, dropped: false, suspects: [],
+      text: s.text, photo: s.photo, value, style, blank: s.blank ?? null, special: false, used: false, dropped: false, suspects: [],
     };
     return id;
   };
@@ -207,7 +218,7 @@ export function buildShow(room: Room, rng: Rng): Show {
   const boardAct = (stories: Story[], multiplier: number): Act => {
     const columns = columnsFor(stories, titles, rng).map((col) => ({
       title: col.title,
-      clueIds: col.stories.map((s, row) => clue(s, (row + 1) * 100 * multiplier, ['who', ...(s.photo ? ['evidence' as const] : []), ...(s.blank ? ['redacted' as const] : [])])),
+      clueIds: col.stories.map((s, row) => clue(s, (row + 1) * 100 * multiplier, ['who', ...(s.photo ? ['evidence' as const] : []), ...(s.blank && blanks > 0 ? ['redacted' as const] : [])])),
     }));
     if (room.settings.doubles) {
       const ids = columns.flatMap((c) => (c.clueIds.length > 1 ? c.clueIds.slice(1) : c.clueIds));

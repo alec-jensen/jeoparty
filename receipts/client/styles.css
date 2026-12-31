@@ -701,3 +701,19 @@ html.ui3d .finale.winner { padding-bottom: 0; }
 .play .play-tap .stack { gap: calc(0.7rem * var(--tap, 1)); font-size: calc(1rem * var(--tap, 1)); }
 .play .wager-amount { font-size: calc(3.4rem * var(--tap, 1)); }
 .play .play-tap .panel { padding: calc(0.9rem * var(--tap, 1)); }
+
+.prompt-card .row { gap: 0; }
+.prompt-card .row { justify-content: center; flex-wrap: nowrap; }
+.prompt-card .ghost { padding-inline: 0.6rem; font-size: 0.95rem; white-space: nowrap; }
+.prompt-card > small:not(.deep) { opacity: 0.75; }
+
+/* Judging the guesses at a fill-in-the-blank */
+.got-it { display: flex; flex-direction: column; gap: 0.6rem; align-items: center; }
+.tv .got-it h3 { font-size: calc(4.4vmin * var(--fit, 1)); justify-content: center; }
+.tv .got-it .scorers { max-height: 30vh; }
+.tv .got-it .scorers li { font-size: calc(2.6vmin * var(--fit, 1)); }
+.judging { display: flex; flex-direction: column; gap: calc(2vmin * var(--fit, 1)); }
+.tv .judging .tv-options li { font-size: calc(6.4vmin * var(--fit, 1)); }
+.tv .judging h2 { margin-bottom: 0; text-align: center; }
+.tv .judging .banner { font-size: calc(3.4vmin * var(--fit, 1)); align-self: center; }
+.judged-guess { overflow-wrap: anywhere; font-size: calc(2.4rem * var(--fit, 1)); }

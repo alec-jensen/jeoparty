@@ -6,7 +6,7 @@ import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
 import QRCode from 'qrcode';
-import { MAX_BLANK_CHARS, MAX_PLAYERS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
+import { MAX_BLANK_CHARS, MAX_PLAYERS, MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, REACTIONS, type Action, type ServerMessage } from '../shared/types.ts';
 import { act, addPlayer, isDone, nextWake, presence, tick, waitForPlayers, type Ctx } from './engine.ts';
 import { DEFAULT_CATEGORIES } from '../shared/prompts.ts';
 import { viewFor } from './view.ts';
@@ -20,8 +20,8 @@ const OFFLINE_GRACE_MS = 10_000;
 // After a restart, everyone gets a bit longer to find their way back.
 const RESTART_GRACE_MS = 20_000;
 // Taps that only make sense for the step of the show they were made on.
-const STEP_ACTIONS = new Set(['pick', 'guess', 'match', 'matchDone', 'wager', 'vote', 'choose', 'bluff', 'hold', 'next', 'revealNow', 'skip', 'skipRound']);
-const ANSWERS = new Set(['guess', 'match', 'matchDone', 'choose', 'bluff', 'wager', 'vote']);
+const STEP_ACTIONS = new Set(['pick', 'guess', 'match', 'matchDone', 'wager', 'vote', 'choose', 'fill', 'judge', 'hold', 'next', 'revealNow', 'skip', 'skipRound']);
+const ANSWERS = new Set(['guess', 'match', 'matchDone', 'choose', 'fill', 'judge', 'wager', 'vote']);
 const SCREEN_ACTIONS = new Set(['open', 'start', 'next', 'hold', 'revealNow', 'skip', 'skipRound', 'pause', 'end', 'rematch']);
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 
@@ -322,7 +322,8 @@ export function createApp(options: AppOptions) {
         Object.assign(editing, { categoryId, text, photo, blank });
         if (oldPhoto !== photo && !inPlay(oldPhoto)) store.deletePhoto(oldPhoto);
       } else {
-        room.stories.push({ id: randomUUID(), authorId: player.id, categoryId, text, photo, blank, starred: false, played: false });
+        room.stories.push({ id: randomUUID(), authorId: player.id, categoryId, text, photo, blank,
+          starred: body.starred === true && room.stories.filter((s) => s.authorId === player.id && s.starred).length < MAX_STARS, played: false });
       }
       changed(room);
       return { ok: true };

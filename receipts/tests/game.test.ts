@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { TIMES, act, addPlayer, presence, removePlayer, tick, type Ctx } from '../server/engine.ts';
-import { preview, selectStories } from '../server/planner.ts';
+import { buildShow, preview, selectStories } from '../server/planner.ts';
 import { viewFor } from '../server/view.ts';
 import { moves } from '../shared/bot.ts';
 import type { Room } from '../server/room.ts';
@@ -79,6 +79,16 @@ describe('planner', () => {
     expect(per.every((list) => list.some((s) => s.starred))).toBe(true);
   });
 
+  it('puts quick stories in the speed round, and photos and blacked-out words on the board', () => {
+    const room = makeRoom(8, 6);
+    room.stories.forEach((s, i) => Object.assign(s, { text: i % 3 ? `A much longer story than the others, number ${i}, that takes a while to read.` : `Short ${i}.`, photo: i % 6 === 1 ? 'pic' : null, blank: i % 6 === 2 ? 'longer' : null }));
+    const acts = buildShow(room, rng);
+    const speed = acts.acts.find((a) => a.kind === 'speed')!;
+    for (const id of (speed as { clueIds: string[] }).clueIds) expect(acts.clues[id]).toMatchObject({ photo: null, blank: null });
+    const lengths = (speed as { clueIds: string[] }).clueIds.map((id) => acts.clues[id]!.text.length);
+    expect(Math.min(...lengths)).toBeLessThan(12);
+  });
+
   it('says how many stories each show length takes', () => {
     const room = makeRoom(5, 5, 40);
     const { total, used, fills } = preview(room)!;
@@ -150,12 +160,11 @@ describe('secrets', () => {
         const json = JSON.stringify({ ...view, me: null });
         if (room.phase === 'clue' || room.phase === 'match' || room.phase === 'board' || room.phase === 'wager') {
           expect(json).not.toContain('authorId');
-          expect(json).not.toContain('"real"');
           expect(view.result).toBeNull();
           checked++;
         }
         // Only texts that are on screen (or your own) may be present.
-        const onScreen = [...(view.me?.stories ?? []).map((s) => s.text), view.clue?.text, ...(view.clue?.options ?? []).map((o) => o.text),  view.result?.text, ...(view.match?.stories ?? []).map((s) => s.text), ...(view.matchReveal?.items ?? []).map((s) => s.text)];
+        const onScreen = [...(view.me?.stories ?? []).map((s) => s.text), view.clue?.text, view.judge?.text, view.result?.text, ...(view.match?.stories ?? []).map((s) => s.text), ...(view.matchReveal?.items ?? []).map((s) => s.text)];
         for (const text of JSON.stringify(view).match(/secret-\d+!/g) ?? []) expect(onScreen.some((t) => t?.includes(text)), `${room.phase} leaked ${text}`).toBe(true);
       }
       step(room);
@@ -209,25 +218,46 @@ describe('question styles', () => {
   const at = (style: string, phase: Room['phase'] = 'clue') => (room: Room) => room.phase === phase && clueOf(room)?.style === style;
   const close = (room: Room) => { clock = room.deadline!; tick(room, ctx()); return room.show!.result!; };
 
-  it('hides the truth among the fakes, and pays whoever wrote the ones people fell for', () => {
-    const room = find(at('redacted', 'bluff'));
+  it('lets the room judge each guess at a blank, and only then says whose it was', () => {
+    const room = find(at('redacted', 'fill'));
     const clue = clueOf(room);
     const [a, b, c] = room.players.filter((p) => p.id !== clue.authorId);
     // Everywhere it comes up, or one would give the other away.
     clue.text = `${clue.text} Yes, ${clue.blank}.`;
-    expect(viewFor(room, a!.id, clock).bluff!.text).not.toContain(clue.blank!);
-    expect(act(room, a!.id, { type: 'bluff', text: ` ${clue.blank!.toUpperCase()} ` }, ctx())).toMatch(/real one/);
-    ok(room, a!.id, { type: 'bluff', text: 'a goose' });
-    ok(room, clue.authorId, { type: 'bluff', text: 'a swan' });
-    close(room);
-    const goose = clue.options!.find((o) => o.text === 'a goose')!;
-    expect(act(room, a!.id, { type: 'guess', pick: goose.id }, ctx())).toMatch(/yours/);
-    ok(room, b!.id, { type: 'guess', pick: goose.id });
-    ok(room, c!.id, { type: 'guess', pick: clue.options!.find((o) => o.real)!.id });
+    expect(viewFor(room, a!.id, clock).fill!.text).not.toContain(clue.blank!);
+    ok(room, a!.id, { type: 'fill', text: 'A goose' });
+    ok(room, b!.id, { type: 'fill', text: 'a goose!' });
+    ok(room, c!.id, { type: 'fill', text: 'a swan' });
+    ok(room, clue.authorId, { type: 'fill', text: 'cover' });
+    const next = () => { clock = room.deadline!; tick(room, ctx()); };
+    if (room.phase === 'fill') next();
+    const seen = () => viewFor(room, null, clock).judge!;
+    expect(seen()).toMatchObject({ stage: 'truth', blank: clue.blank, guess: null, of: 2 });
     const before = a!.score;
-    const result = close(room);
-    expect(a!.score - before).toBe(result.value / 2);
-    expect(result.rows.find((r) => r.playerId === c!.id)!.correct).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      next();
+      const goose = /goose/i.test(seen().guess!);
+      const writers = goose ? [a!.id, b!.id] : [c!.id];
+      expect(seen()).toMatchObject({ stage: 'vote', byIds: [], right: null });
+      expect(act(room, writers[0]!, { type: 'judge', right: true }, ctx())).toMatch(/yours/);
+      const voters = room.players.filter((p) => p.online && !writers.includes(p.id));
+      expect(seen().voters).toBe(voters.length);
+      for (const p of voters) ok(room, p.id, { type: 'judge', right: goose });
+      expect(seen()).toMatchObject({ stage: 'named', right: goose });
+      expect([...seen().byIds].sort()).toEqual([...writers].sort());
+    }
+    next();
+    expect(room.phase).toBe('reveal');
+    const { rows, value } = room.show!.result!;
+    expect(rows.filter((r) => r.correct).map((r) => r.playerId).sort()).toEqual([a!.id, b!.id].sort());
+    expect(a!.score - before).toBeGreaterThanOrEqual(value);
+  });
+
+  it('gets through a blank nobody guesses', () => {
+    const room = find(at('redacted', 'fill'));
+    clock = room.deadline!; tick(room, ctx());
+    expect(room.phase).toBe('judge');
+    expect(close(room).rows.some((r) => r.correct)).toBe(false);
   });
 
   it('puts people on trial without asking them', () => {
@@ -312,6 +342,33 @@ describe('question styles', () => {
       expect(room).toMatchObject({ phase: 'intro', show: { act: i } });
     }
     playOut(room);
+  });
+});
+
+describe('somebody who sent stories but never turned up', () => {
+  it('has their stories played, and is a suspect as often as anyone else', () => {
+    const suspected = { here: 0, away: 0 };
+    let theirs = 0;
+    for (let i = 0; i < 25; i++) {
+      const room = makeRoom(12, 5, 60);
+      const away = new Set(['p3', 'p7']);
+      for (const p of room.players) if (away.has(p.id)) p.online = false;
+      ok(room, 'p0', { type: 'start' });
+      for (let n = 0; room.phase !== 'over' && n < 800; n++) {
+        const clue = room.phase === 'clue' ? room.show!.clues[room.show!.current!] : undefined;
+        if (clue && (clue.style === 'who' || clue.style === 'evidence') && !room.show!.guesses[clue.id]?.p0) {
+          // Only counts lineups where they are innocent: that is what must not give them away.
+          for (const id of clue.suspects) if (id !== clue.authorId) suspected[away.has(id) ? 'away' : 'here']++;
+          expect(clue.suspects).toContain(clue.authorId);
+          if (away.has(clue.authorId)) theirs++;
+        }
+        const before = room.turn;
+        for (const p of room.players) if (p.online && room.turn === before) for (const move of moves(viewFor(room, p.id, clock), rng)) if (room.turn === before) act(room, p.id, move, ctx());
+        if (room.turn === before) { clock = room.deadline!; tick(room, ctx()); }
+      }
+    }
+    expect(theirs).toBeGreaterThan(20);
+    expect(suspected.away / 2 / (suspected.here / 10)).toBeGreaterThan(0.8);
   });
 });
 
