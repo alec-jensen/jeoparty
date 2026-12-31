@@ -563,7 +563,7 @@ html.ui3d .tv :is(.receipt, .stamp, .mugshot, .award, .vote-card, .receipt img, 
 /* What you read shrinks to fit; what you tap keeps its size. */
 .play-read { flex: 1 1 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 0.6rem; }
 .play-tap { flex: none; display: flex; flex-direction: column; gap: 0.55rem; }
-.play .receipt { font-size: calc(1rem * var(--fit, 1)); padding-block: calc(var(--tooth) + 0.8rem * var(--fit, 1)); }
+.play .receipt { font-size: calc(1.3rem * var(--fit, 1)); padding-block: calc(var(--tooth) + 0.8rem * var(--fit, 1)); }
 .play .receipt p { margin: calc(0.7rem * var(--fit, 1)) 0; }
 .play .receipt > img { max-height: calc(30dvh * var(--fit, 1)); margin-bottom: calc(0.7rem * var(--fit, 1)); }
 .play .receipt:has(.stamp) { padding-bottom: calc(4.6rem * var(--fit, 1)); }

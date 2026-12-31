@@ -11,7 +11,7 @@ import { sfx, useCues, useTicks } from './sound.ts';
 import { stage, useScene, type Scene3D } from './stage.tsx';
 import {
   answerLine, Avatar, AwardCards, byId, DoubledDown, Leaderboard, Pager, pts, ranked, Receipt, RecapList, Restored, signed, SlowText,
-  taking, Timer, Toggles, useImpact, useReveal,
+  atRest, taking, Timer, Toggles, useImpact, useReveal,
 } from './ui.tsx';
 
 /** The parts of a phone screen: what you read, which shrinks to fit, and what you tap, which stays put. */
@@ -20,8 +20,8 @@ function Card({ fit, children, foot }: { fit: string; children: ComponentChildre
   const tap = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = read.current!;
-    const settle = () => {
-      const body = el.parentElement!;
+    const body = el.parentElement!;
+    const settle = () => atRest(body, () => {
       const size = { read: 1, tap: 1 };
       const apply = () => {
         el.style.setProperty('--fit', size.read.toFixed(2));
@@ -37,13 +37,14 @@ function Card({ fit, children, foot }: { fit: string; children: ComponentChildre
         else break;
         apply();
       }
-    };
+    });
     settle();
     el.addEventListener('load', settle, true);
     addEventListener('resize', settle);
     void document.fonts?.ready.then(settle);
     // Notes come and go above the buttons.
     const watch = new ResizeObserver(settle);
+    watch.observe(body);
     if (tap.current) for (const child of tap.current.children) watch.observe(child);
     return () => {
       watch.disconnect();

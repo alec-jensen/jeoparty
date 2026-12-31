@@ -92,6 +92,19 @@ export function Receipt({ category, value, text, photo, children, stamp, style }
 }
 
 /**
+ * Measures with every entrance already over, then puts it back where it was. Things flying or flipping in
+ * stick out of the page for a moment, which looks just like not fitting, and no amount of shrinking helps.
+ */
+export function atRest(el: HTMLElement, measure: () => void) {
+  const moving = el.getAnimations({ subtree: true }).flatMap((a) => {
+    const end = a.effect?.getComputedTiming().endTime;
+    return typeof end === 'number' && Number.isFinite(end) && a.playState !== 'finished' ? [{ a, end, at: a.currentTime }] : [];
+  });
+  for (const { a, end } of moving) a.currentTime = end;
+  try { measure(); } finally { for (const { a, at } of moving) a.currentTime = at; }
+}
+
+/**
  * Shrinks what is inside an element until all of it fits, by setting --fit on it: long stories, photos
  * and a full house add up. Nothing in a show may need scrolling.
  */
@@ -100,11 +113,11 @@ export function useFit<T extends HTMLElement>(key: string) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const fit = () => {
+    const fit = () => atRest(el, () => {
       let size = 1;
       el.style.setProperty('--fit', '1');
       while (el.scrollHeight > el.clientHeight + 2 && size > 0.35) el.style.setProperty('--fit', (size -= 0.05).toFixed(2));
-    };
+    });
     fit();
     // Photos have no size until they arrive.
     el.addEventListener('load', fit, true);
