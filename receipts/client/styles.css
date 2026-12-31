@@ -717,3 +717,12 @@ html.ui3d .finale.winner { padding-bottom: 0; }
 .tv .judging h2 { margin-bottom: 0; text-align: center; }
 .tv .judging .banner { font-size: calc(3.4vmin * var(--fit, 1)); align-self: center; }
 .judged-guess { overflow-wrap: anywhere; font-size: calc(2.4rem * var(--fit, 1)); }
+
+/* Choosing which word to blank out */
+.choose-blank { text-align: center; }
+.choose-blank h2 { font-size: 2.2rem; line-height: 1.05; color: var(--gold); }
+.blank-words { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; }
+.blank-words button { min-height: 48px; padding: 0.4rem 0.8rem; font-size: 1.2rem; background: var(--paper); color: var(--paper-ink); max-width: 100%; overflow-wrap: anywhere; }
+.blank-words button.on { background: #000; color: var(--gold); box-shadow: 0 0 0 3px var(--gold); }
+.blank-preview { color: var(--muted); overflow-wrap: anywhere; }
+.blank-preview b { display: block; margin-top: 0.3rem; color: var(--paper); font-size: 1.1rem; }

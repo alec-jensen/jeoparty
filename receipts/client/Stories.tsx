@@ -2,7 +2,7 @@ import { BASE } from './base.ts';
 // The confession booth: one prompt at a time, so there is always something to write.
 import { useMemo, useRef, useState } from 'preact/hooks';
 import { DEFAULT_CATEGORIES, DIGS, OPENERS, PROMPTS, STYLED, type PromptStyle } from '../shared/prompts.ts';
-import { MAX_BLANK_CHARS, MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, type Story, type View } from '../shared/types.ts';
+import { MAX_BLANK_CHARS, MAX_STARS, MAX_STORIES, MAX_STORY_CHARS, REDACTED, type Story, type View } from '../shared/types.ts';
 import { api, preparePhoto, type Room } from './lib.ts';
 import { sfx } from './sound.ts';
 import { stage } from './stage.tsx';
@@ -77,6 +77,8 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const [ink, setInk] = useState<[number, number] | null>(null);
   /** Writing whatever they like, with no prompt. */
   const [free, setFree] = useState(false);
+  /** Fill in the blank, second step: the answer is written, now which part is hidden? */
+  const [choosing, setChoosing] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(0);
@@ -94,6 +96,7 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
   const category = view.categories.find((c) => c.id === categoryId)!;
   const current = stories.find((s) => s.id === editing);
   const preview = photo === undefined ? current?.photo && `${BASE}/uploads/${current.photo}` : photo;
+  const picking = style === 'blank' && choosing;
   const full = !editing && total >= MAX_STORIES;
   const words = [...text.matchAll(/\S+/g)].map((m) => ({ word: m[0], from: m.index!, to: m.index! + m[0].length }));
   // Leaves the full stop out of the ink.
@@ -115,12 +118,14 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
     setPhoto(undefined);
     setInk(null);
     setFree(false);
+    setChoosing(false);
     setError('');
   }
 
   function shuffle() {
     sfx.flip();
     setChosen(null);
+    setChoosing(false);
     setAt((n) => n + 1);
   }
 
@@ -140,6 +145,14 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
 
   async function submit(e: Event) {
     e.preventDefault();
+    if (style === 'blank' && !choosing) {
+      sfx.flip();
+      setError('');
+      if (words.length < 2) return setError('Write a bit more, so there’s something left to read around the blank.');
+      setChoosing(true);
+      booth.current?.scrollIntoView({ behavior: 'smooth' });
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -197,12 +210,12 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
       </div>
 
       <form class="booth" onSubmit={submit} ref={booth}>
-        {!editing && card && (
+        {!editing && card && !picking && (
           <div class="prompt-card" key={`${card.prompt}${sent}`}>
             <span class="prompt-emoji">{emoji(card.categoryId)}</span>
             {card.tier === 2 && <small class="deep">Deep end</small>}
             <p>{card.prompt}</p>
-            {style === 'blank' && <small>⬛ Answer with a blank in it. The room has to guess what’s missing.</small>}
+            {style === 'blank' && <small>⬛ Fill in the blank: write your answer, then choose which word to hide. The room has to guess it.</small>}
             {style === 'photo' && <small>No faces, no names, no nudes.</small>}
             <div class="row center">
               <button type="button" class="ghost" onClick={shuffle}>🔀 New prompt</button>
@@ -217,13 +230,27 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
             <button type="button" class="ghost" onClick={() => { sfx.flip(); setChosen(null); setFree(false); }}>← Back to the prompts</button>
           </div>
         )}
-        <div class="panel stack">
+        {picking && (
+          <div class="panel stack choose-blank">
+            <h2>Choose which word is the blank</h2>
+            <p>Tap it. For a phrase, tap the words next to it too.</p>
+            <div class="blank-words">{words.map((w, i) => {
+              const on = !!ink && i >= ink[0] && i <= ink[1];
+              return <button type="button" key={i} class={on ? 'on' : ''} aria-pressed={on} onClick={() => tapWord(i)}>{w.word}</button>;
+            })}</div>
+            {blank && <p class="blank-preview">The room sees: <b>{text.split(blank).join(REDACTED)}</b></p>}
+            <button class="cta" disabled={busy || !blank || full}>{busy ? 'Filing…' : full ? `${MAX_STORIES} is the limit` : blank ? '🤫 File it secretly' : '👆 Tap a word first'}</button>
+            <button type="button" onClick={() => { sfx.flip(); setChoosing(false); }}>← Change my answer</button>
+            {error && <div class="error">{error}</div>}
+          </div>
+        )}
+        {!picking && <div class="panel stack">
           {editing && <h2>Edit story</h2>}
           <textarea
             ref={box}
             value={text}
             onInput={(e) => { setText(e.currentTarget.value); setInk(null); }}
-            placeholder={style === 'photo' ? 'What are we looking at?' : style === 'quick' ? 'Just the one.' : style === 'blank' ? 'Write the whole true thing. Then tap the part to blank out.' : "Spill it. Nobody sees this until the show, and even then they have to guess it's you."}
+            placeholder={style === 'photo' ? 'What are we looking at?' : style === 'quick' ? 'Just the one.' : style === 'blank' ? 'Write your whole answer. You choose the blank next.' : "Spill it. Nobody sees this until the show, and even then they have to guess it's you."}
             maxLength={style === 'quick' ? QUICK_CHARS : MAX_STORY_CHARS}
             rows={style === 'quick' ? 2 : 4}
             aria-label="Your story"
@@ -242,11 +269,9 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
             <span class="muted grow right">{text.length}/{style === 'quick' ? QUICK_CHARS : MAX_STORY_CHARS}</span>
           </div>
 
-          {words.length > (style === 'blank' ? 1 : 2) && (
+          {words.length > 2 && style !== 'blank' && (
             <div class="ink">
-              {style === 'blank'
-                ? <small>⬛ <b>Now make the blank.</b> Tap the best word or phrase. Everyone else has to guess it.</small>
-                : <small>⬛ <b>Black out a word?</b> Optional. Tap the best word or phrase, and everyone else has to guess it.</small>}
+              <small>⬛ <b>Black out a word?</b> Optional. Tap the best word or phrase, and everyone else has to guess it.</small>
               <p>{words.map((w, i) => <button type="button" key={i} class={ink && i >= ink[0] && i <= ink[1] ? 'word on' : 'word'} aria-pressed={!!ink && i >= ink[0] && i <= ink[1]} onClick={() => tapWord(i)}>{w.word}</button>)}</p>
             </div>
           )}
@@ -261,12 +286,12 @@ export function Stories({ view, room, token }: { view: View; room: Room; token: 
             <button type="button" class={style === 'photo' ? 'cta' : ''} onClick={() => fileInput.current?.click()}>📸 {style === 'photo' ? 'Add the photo' : 'Attach evidence'}</button>
           )}
 
-          <button class="cta" disabled={busy || !text.trim() || (style === 'blank' && !blank) || full}>
-            {busy ? 'Filing…' : editing ? 'Save changes' : full ? `${MAX_STORIES} is the limit` : style === 'blank' && words.length > 1 && !blank ? '⬛ Tap a word to blank out' : '🤫 File it secretly'}
+          <button class="cta" disabled={busy || !text.trim() || full}>
+            {busy ? 'Filing…' : editing ? 'Save changes' : full ? `${MAX_STORIES} is the limit` : style === 'blank' ? 'Next: choose the blank →' : '🤫 File it secretly'}
           </button>
           {editing && <button type="button" onClick={reset}>Cancel</button>}
           {error && <div class="error">{error}</div>}
-        </div>
+        </div>}
       </form>
 
       {view.me!.claimed && total > 0 && (
